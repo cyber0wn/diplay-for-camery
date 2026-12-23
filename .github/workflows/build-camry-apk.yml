@@ -1,0 +1,196 @@
+name: Build DiPlay for Camry APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: APK build type (release or debug; standalone when MFi secrets are set)
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+      run_checks:
+        description: Run unit tests and lint before building the APK
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-camry-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run repository guards
+        run: |
+          python3 scripts/check_public_tree.py
+          python3 scripts/check_root_service_architecture.py
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.10.2.4988404
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prefetch Robolectric SDKs prone to rate limiting
+        if: github.event_name == 'push' || inputs.run_checks
+        run: |
+          for version in 13-robolectric-9030017-i7 14-robolectric-10818077-i7; do
+            artifact="org/robolectric/android-all-instrumented/$version"
+            jar="android-all-instrumented-$version.jar"
+            dest="$HOME/.m2/repository/$artifact"
+            mkdir -p "$dest"
+            url="https://repo.maven.apache.org/maven2/$artifact/$jar"
+            curl --fail --silent --show-error --location --retry 5 --retry-delay 5 --retry-all-errors \
+              "$url" -o "$dest/$jar.tmp"
+            mv "$dest/$jar.tmp" "$dest/$jar"
+          done
+
+      - name: Run unit tests and lint
+        if: github.event_name == 'push' || inputs.run_checks
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
+        run: >-
+          ./gradlew -PdiplaySourceOnly=true -Pdiplay.analytics=none --build-cache
+          :pioneer-adapter:testDebugUnitTest
+          :shared:testDebugUnitTest
+          :common:testDebugUnitTest
+          :pioneer-adapter:lintDebug
+          :shared:lintDebug
+          :common:lintDebug
+          :mobile:lintDebug
+          --stacktrace
+
+      - name: Detect and provision runtime MFi assets and signing keystore
+        id: provision
+        env:
+          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+          IDENTITY_PK8_BASE64: ${{ secrets.DIPLAY_IDENTITY_PK8_BASE64 }}
+          CERTIFICATE_P7B_BASE64: ${{ secrets.DIPLAY_CERTIFICATE_P7B_BASE64 }}
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -n "$IDENTITY_PK8_BASE64" ] && [ -n "$CERTIFICATE_P7B_BASE64" ]; then
+            mkdir -p .private/runtime-assets/offline-mfi
+            printf '%s' "$IDENTITY_PK8_BASE64" | base64 -d > .private/runtime-assets/offline-mfi/identity.pk8
+            printf '%s' "$CERTIFICATE_P7B_BASE64" | base64 -d > .private/runtime-assets/offline-mfi/certificate.p7b
+            chmod 600 .private/runtime-assets/offline-mfi/identity.pk8 .private/runtime-assets/offline-mfi/certificate.p7b
+            echo "has_mfi=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::DIPLAY_IDENTITY_PK8_BASE64 / DIPLAY_CERTIFICATE_P7B_BASE64 secrets are not set; building a source-only APK without CarPlay runtime authentication assets."
+            echo "has_mfi=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          mkdir -p .signing
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 -d > .signing/repack.keystore
+            {
+              echo "storeFile=.signing/repack.keystore"
+              echo "storePassword=$SIGNING_KEYSTORE_PASSWORD"
+              echo "keyAlias=$SIGNING_KEY_ALIAS"
+              echo "keyPassword=$SIGNING_KEY_PASSWORD"
+            } > .signing/signing.properties
+            chmod 600 .signing/repack.keystore .signing/signing.properties
+            CERT_DER="$RUNNER_TEMP/signing-cert.der"
+            keytool -exportcert \
+              -keystore .signing/repack.keystore \
+              -storepass "$SIGNING_KEYSTORE_PASSWORD" \
+              -alias "$SIGNING_KEY_ALIAS" \
+              -file "$CERT_DER"
+            CERT_SHA256="$(openssl dgst -sha256 "$CERT_DER" | awk '{print $NF}' | tr 'A-F' 'a-f')"
+            echo "official_cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$IDENTITY_PK8_BASE64" ] && [ -n "$CERTIFICATE_P7B_BASE64" ]; then
+            echo "::notice::SIGNING_KEYSTORE_* secrets are not set; generating an ephemeral CI keystore. For WeCarFlow shared-signature compatibility on Camry head units, configure SIGNING_KEYSTORE_* repository secrets."
+            EPHEMERAL_PASS="ci-$(openssl rand -hex 12)"
+            keytool -genkeypair -v \
+              -keystore .signing/repack.keystore \
+              -storetype PKCS12 \
+              -storepass "$EPHEMERAL_PASS" \
+              -alias diplay-ci \
+              -keypass "$EPHEMERAL_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=DiPlay Camry CI"
+            {
+              echo "storeFile=.signing/repack.keystore"
+              echo "storePassword=$EPHEMERAL_PASS"
+              echo "keyAlias=diplay-ci"
+              echo "keyPassword=$EPHEMERAL_PASS"
+            } > .signing/signing.properties
+            chmod 600 .signing/repack.keystore .signing/signing.properties
+            CERT_DER="$RUNNER_TEMP/signing-cert.der"
+            keytool -exportcert \
+              -keystore .signing/repack.keystore \
+              -storepass "$EPHEMERAL_PASS" \
+              -alias diplay-ci \
+              -file "$CERT_DER"
+            CERT_SHA256="$(openssl dgst -sha256 "$CERT_DER" | awk '{print $NF}' | tr 'A-F' 'a-f')"
+            echo "official_cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: Build Camry APK
+        env:
+          HAS_MFI: ${{ steps.provision.outputs.has_mfi }}
+          BUILD_TYPE: ${{ steps.provision.outputs.build_type }}
+          CERT_SHA256: ${{ steps.provision.outputs.official_cert_sha256 }}
+        run: |
+          if [ "$HAS_MFI" = "true" ]; then
+            CERT_ARG=()
+            if [ -n "$CERT_SHA256" ]; then
+              CERT_ARG=("-PdiplayOfficialCertSha256=${CERT_SHA256}")
+            fi
+            if [ "$BUILD_TYPE" = "release" ]; then
+              ./gradlew :mobile:assembleRelease -Pdiplay.analytics=none "${CERT_ARG[@]}" --build-cache --stacktrace
+            else
+              ./gradlew :mobile:assembleStandaloneDebug -Pdiplay.analytics=none "${CERT_ARG[@]}" --build-cache --stacktrace
+            fi
+          else
+            ./gradlew -PdiplaySourceOnly=true -Pdiplay.analytics=none --build-cache :mobile:assembleDebug --stacktrace
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiPlay-Camry-${{ steps.provision.outputs.build_type }}-${{ steps.provision.outputs.has_mfi == 'true' && 'standalone' || 'source-only' }}
+          path: mobile/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload test and lint reports
+        if: always() && (github.event_name == 'push' || inputs.run_checks)
+        uses: actions/upload-artifact@v4
+        with:
+          name: camry-test-and-lint-reports
+          path: |
+            pioneer-adapter/build/reports/tests/
+            shared/build/reports/tests/
+            common/build/reports/tests/
+            pioneer-adapter/build/reports/lint-results-debug.html
+            shared/build/reports/lint-results-debug.html
+            common/build/reports/lint-results-debug.html
+            mobile/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 7
