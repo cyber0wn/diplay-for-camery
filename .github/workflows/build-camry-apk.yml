@@ -47,18 +47,45 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric SDKs
+        if: github.event_name == 'push' || inputs.run_checks
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdks-13-14-v1
+
       - name: Prefetch Robolectric SDKs prone to rate limiting
         if: github.event_name == 'push' || inputs.run_checks
+        timeout-minutes: 5
+        continue-on-error: true
         run: |
           for version in 13-robolectric-9030017-i7 14-robolectric-10818077-i7; do
             artifact="org/robolectric/android-all-instrumented/$version"
             jar="android-all-instrumented-$version.jar"
             dest="$HOME/.m2/repository/$artifact"
             mkdir -p "$dest"
-            url="https://repo.maven.apache.org/maven2/$artifact/$jar"
-            curl --fail --silent --show-error --location --retry 5 --retry-delay 5 --retry-all-errors \
-              "$url" -o "$dest/$jar.tmp"
-            mv "$dest/$jar.tmp" "$dest/$jar"
+            if [ -s "$dest/$jar" ]; then
+              echo "Robolectric SDK already cached: $jar"
+              continue
+            fi
+            downloaded=false
+            for base in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
+              url="$base/$artifact/$jar"
+              echo "Fetching $url ..."
+              rm -f "$dest/$jar.tmp"
+              if curl --fail --silent --show-error --location \
+                --connect-timeout 20 --max-time 120 --speed-limit 10240 --speed-time 20 \
+                --retry 2 --retry-delay 5 \
+                "$url" -o "$dest/$jar.tmp"; then
+                mv "$dest/$jar.tmp" "$dest/$jar"
+                downloaded=true
+                break
+              fi
+              rm -f "$dest/$jar.tmp"
+            done
+            if [ "$downloaded" != "true" ]; then
+              echo "::warning::Prefetch skipped for $jar; Gradle/Robolectric will resolve it on demand."
+            fi
           done
 
       - name: Run unit tests and lint
