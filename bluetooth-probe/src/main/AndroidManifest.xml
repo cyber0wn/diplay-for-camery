@@ -1,0 +1,39 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.DUMP" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <application android:name=".ProbeApplication" android:label="CarPlay 蓝牙协商测试" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+        <activity android:name=".ProbeActivity" android:theme="@style/ProbeActivityTheme" android:exported="true" android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".ProbeHotspotRetentionService" android:exported="false" />
+        <receiver android:name=".ProbeHotspotRetentionReceiver" android:exported="false" />
+        <service android:name=".ProbeDesktopWaitService" android:exported="false" />
+        <activity android:name=".UsbBtProbeActivity" android:label="USB 蓝牙模块测试" android:screenOrientation="landscape" android:exported="true" />
+        <activity android:name=".ChannelProbeActivity" android:label="CarPlay 通道探针" android:screenOrientation="landscape" android:exported="true" />
+        <receiver
+            android:name=".BootChannelReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".WatchdogReceiver"
+            android:exported="false" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.reports" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/report_paths" />
+        </provider>
+    </application>
+</manifest>

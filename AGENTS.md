@@ -1,0 +1,136 @@
+# AGENTS.md
+
+Instructions for coding agents that work on DiPlay.
+
+## Checks
+
+Follow the [project agent requirements](docs/PROJECT_AGENT_REQUIREMENTS.md): prioritize rapid technical
+validation with the smallest runnable change. Do not require detailed development
+plans, TDD, new unit tests for every change, or full regression/lint/CI runs by default.
+Use only the checks needed for the current change, such as a target-module build,
+a device smoke check, or diagnostic logs. Report what was and was not verified.
+Additional tests are appropriate when explicitly requested or necessary for the
+specific change. This policy takes precedence over mandatory test or screenshot
+requirements elsewhere in this file; the implementation conventions still apply.
+
+The full CI command from `.github/workflows/android.yml` remains available when needed:
+
+```sh
+./gradlew :shared:testDebugUnitTest :common:testDebugUnitTest :home:testDebugUnitTest \
+  :common:lintDebug :shared:lintDebug :pioneer-adapter:lintDebug \
+  :mobile:lintDebug :home:lintDebug :maphost:lintDebug \
+  :mobile:assembleDebug :home:assembleDebug :maphost:assembleDebug
+```
+
+Lint baselines (`common/`, `shared/`, `pioneer-adapter/`) freeze legacy findings. New findings, including
+`NewApi` calls above `minSdk`, fail the build; fix them instead of updating the baseline.
+
+Set `ANDROID_HOME` or `local.properties` if Gradle cannot find the SDK.
+
+## Shared root service and IPC
+
+All Camry features that need root assistance MUST reuse `PioneerRootSession.request(...)` and
+`PioneerRootSessionHelper`. There is one Java root service per app owner, shared across CarPlay
+connections. New features MUST NOT launch another `app_process`, directly call the firmware root
+Binder, introduce a feature-specific IPC transport, or poll files for commands/results.
+
+- `PioneerRootSession` alone may bootstrap the service through `PioneerRootDispatcher`.
+- Use the versioned, bounded `PioneerRootIpc` LocalSocket protocol with peer UID/PID verification,
+  service token, request ID, deadline, cancellation, and explicit completion. Never automatically
+  replay an accepted mutating request after disconnect or timeout.
+- Register a fixed operation and a bounded execution lane. Long hotspot/diagnostic/native operations
+  MUST NOT block HUD heartbeat/release, permission tasks, or the IPC accept loop.
+- A task failure/timeout MUST NOT exit or kill the shared service. Only its owner lifecycle manages
+  service shutdown. Track and reap native command/injection child processes with bounded waits.
+- Keep IPC off the UI/audio/video threads. HUD renewal must originate from the responsive navigation
+  worker, retain the 5-second heartbeat and 20-second expiry, and must not be renewed by an IO timer.
+- Files are allowed for initial discovery, durable recovery journals, native command adapters, and
+  the event-driven root-to-TPS HUD adapter. They MUST NOT become another app-to-root command channel.
+- Preserve package/APK/boot/owner checks, explicit adaptation gates and owned-state cleanup.
+
+`scripts/check_root_service_architecture.py` runs in the normal build to prevent independent Java
+root entry points and firmware dispatch bypasses. Extend its focused checks when extending the IPC.
+
+## Temporary debugging and analysis notes
+
+Temporary debugging, analysis, handoff, and test-progress Markdown that is not a maintained project document MUST be stored under `agent_docs/temporary/`, using subfolders when useful. The root `.gitignore` excludes this directory. Do not add per-file ignore rules or leave temporary notes scattered through tracked project paths. Keep durable product documentation, release notes, and regression guides in their normal tracked locations.
+
+## Camry adaptation regressions
+
+For changes to the vehicle adaptation or an upstream integration, the shared local/CI entry point is
+`scripts/check_vehicle_adaptation.sh`. Add `--with-wecarflow-baseline` when the private WeCarFlow
+baseline and decompiled tree are available. This builds a source-only validation APK, not an
+installable CarPlay package. Keep focused checks available for routine debugging.
+
+The protected behaviors, test boundaries and physical acceptance checklist are documented in
+[the adaptation regression guide](docs/vehicle-adaptation/2026-10-18-1112-凯美瑞适配防回归说明与实车验收清单.md).
+Keep process notes and test progress out of README files.
+
+## Adding or moving a setting
+
+The Settings screen is grouped by driver goal, not by implementation.
+`SettingsCategory`, `SettingsSection` and `SettingsInformationArchitecture` at the top of
+`common/src/main/java/com/shilapi/xcertplay/DiPlayActivity.kt` define the groups.
+`SettingsLayoutPolicyTest` fails when a section has no category or has more than one.
+
+### Choose the category
+
+Ask which goal the driver has when they look for the setting. Use the first row that fits.
+
+| Category | Put a setting here when it controls… | Examples |
+| --- | --- | --- |
+| Connection | how the iPhone connects and how DiPlay starts | connection setup, connect on open, start with the car, USB permissions, car hotspot automation, iPhone choice, Android permissions |
+| Display | how CarPlay looks on the head-unit screen | day/night mode, picture, size, resolution, frame rate, dock, system bars, multi-window resolution |
+| Audio | what the driver hears | media and navigation streams, music buffer |
+| Navigation | location and turn-by-turn guidance | location to iPhone, BYD HUD and cluster guidance |
+| Vehicle | how CarPlay fits this car and its driver | driving side, wheel keys (Siri, BYD joystick and map zoom), car button, gestures that conflict with the head unit |
+| Diagnostics | troubleshooting evidence | diagnostic reports |
+| Advanced | experimental, firmware-specific or risky behavior | dashboard map, split screen, screen rotation, side panel, HEVC video, audio focus, audio channel mapping, buffered music, vehicle data |
+| Overview | nothing new | see "Overview" below |
+
+A setting goes to Advanced when it is experimental, depends on specific firmware, or is an opt-in that can break sound, video or the connection on some head units.
+A control that fixes a common problem and is safe at its default (for example the audio stream choice) stays in its category.
+Exception: a gated control that only its own audience sees, and that completes an everyday goal, stays in that goal's category.
+Example: auto car hotspot needs ADB but appears only for car-hotspot users, so it is in Connection.
+
+Mark an experimental setting or card with the title suffix ` (experimental)`, never `· experimental`, a dash, or an `Experimental …` prefix.
+Each locale MUST use its existing form: `(تجريبي)`, `(experimental)`, `(sperimentale)`, `(экспериментально)`, `(експериментально)`, `（实验性）`, `（實驗性）`, `（実験的機能）`.
+
+### Add the code
+
+1. To extend an existing card, add the control inside the `filteredSection(...)` block of a card in the correct category.
+2. For a new card, add a `SettingsSection` entry and map it to exactly one category in `SettingsInformationArchitecture.sectionsByCategory`.
+3. Build the new card with `filteredSection(content, SettingsSection.X, …)` inside `allSettingsSections()`.
+   A plain `section(...)` call there MUST NOT be used: it renders on every category page.
+4. A setting MUST NOT appear in two categories.
+   Overview quick settings are the only duplicates. They MUST use the same persistence as the full control. Overview SHOULD NOT have more than four quick settings.
+   A header shortcut MAY duplicate a Display setting when it uses the same persistence.
+5. If the change reconnects CarPlay or applies at the next connection, the description MUST say so.
+   A setting that only takes effect at the next connection MUST call `markReconnectNeeded()` after it saves.
+   This shows the "Reconnect now" bar. It MUST NOT drop a running session without the driver's consent.
+   Reconnect at once (`reconnectIfRunning()`) only after a dialog button that says "Apply and reconnect", or when the description says that the change reconnects CarPlay.
+6. Add each new string to `common/src/main/res/values/` and to every `values-xx` locale folder.
+   New Settings copy SHOULD use the `settings_` prefix. `SettingsTranslationsTest` fails when a `settings_*` string has no translation.
+7. A control that opens a choice uses `button()` with the text `"Title · Value"`.
+   That form renders as a setting row with the value and a chevron, and Search indexes the title.
+8. When you move a control between categories, update `AdaptiveSettingsUiTest.settingsLiveWhereDriversLookForThem`.
+
+### Overview
+
+Overview holds the connection status, links to the categories, quick settings, About and Language.
+Do not add a new setting to Overview. Add it to its category. Then promote it to quick settings only if drivers change it often.
+
+## Settings layout
+
+Spacing, size and shape in the Settings screen MUST come from one place.
+
+1. A gap between blocks MUST use a named dp constant, such as `SETTINGS_BLOCK_GAP_DP`.
+   A new literal gap value MUST NOT be added.
+2. A size MUST NOT be a pixel constant (`*_PX`). Use dp, and clamp to the available window width.
+   Test a menu or panel on a narrow window and on a high-density screen.
+3. Controls in one row MUST have the same height.
+   Corner radius MUST follow the control height. A new button MUST NOT set its own radius.
+4. Every `SettingsCategory` except Overview MUST have a link on Overview.
+   `AdaptiveSettingsUiTest.overviewLinksToEveryOtherCategory` checks this.
+5. A layout change MUST include compact and full screenshots with a large font scale.
+   Add an Arabic (right-to-left) screenshot when the change touches row alignment.

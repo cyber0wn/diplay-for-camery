@@ -1,0 +1,74 @@
+name: BUG 反馈
+description: 提交 DiPlay 八代半凯美瑞 A 导航适配版的问题
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先在 DiPlay 内使用“一键反馈”，并记下反馈编号（没有也可以提交）。
+
+        本模板用于公开跟踪问题，请勿填写热点密码、签名文件或其他隐私信息。
+  - type: input
+    id: feedback-number
+    attributes:
+      label: 一键反馈编号（选填）
+      description: 在应用内“一键反馈”发送成功后显示；没有发送成功可留空。
+      placeholder: "例如：123456"
+  - type: textarea
+    id: details
+    attributes:
+      label: 问题详情
+      description: |
+        请尽量写清楚以下信息：
+        - 问题描述：发生了什么，什么时候开始，能否稳定复现
+        - 故障照片：可直接把车机屏幕、设置页或报错画面的照片拖到本输入框
+        - 复现步骤：按顺序写清楚怎么操作会出现问题
+        - 问题表现：实际发生了什么，和预期有什么不同
+        - 发生时间：尽量精确到分钟
+      placeholder: |
+        问题描述：
+        故障照片：
+        复现步骤：
+        问题表现：
+        发生时间：
+    validations:
+      required: true
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: 车机固件版本（选填）
+      description: 可在车机设置 → 系统信息 → OSS 中查看；不清楚可选“我不知道”。
+      options:
+        - "62"
+        - "80"
+        - "132"
+        - "145"
+        - "152"
+        - "其他"
+        - "我不知道"
+  - type: input
+    id: iphone
+    attributes:
+      label: iPhone 型号与系统版本
+      placeholder: "例如：iPhone 15 / iOS 18.7"
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: 连接方式
+      options:
+        - 有线
+        - 无线
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issue，确认不是重复问题
+          required: true
+        - label: 我没有公开热点密码、签名文件或其他隐私信息
+          required: true

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 官网
+    url: https://diplay.mgulu.com
+    about: 项目官网与使用说明
+  - name: 安装教程
+    url: https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g
+    about: 首次安装或连接前请先阅读
+  - name: 版本历史与下载
+    url: https://diplay.mgulu.com/history/
+    about: 查看版本更新并下载最新安装包
