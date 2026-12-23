@@ -28,6 +28,7 @@ interface MediaSink {
     fun setVideoRecoveryHandler(type: Int, handler: () -> Unit) {}
     fun setVideoDiagnosticHandler(type: Int, handler: (String) -> Unit) {}
     fun onScreenStreamActive(type: Int, active: Boolean) {}
+    fun hasMainScreenSurface(): Boolean = true
     fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {}
     fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {}
     fun onAudioStopped(id: AudioStreamId) {}
@@ -125,6 +126,8 @@ class CarPlayMediaEngine(
         iapTunnelHandler = handler
     }
 
+    override fun hasMainScreenSurface(): Boolean = sink.hasMainScreenSurface()
+
     override fun onScreen(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Int? {
         val key = outputKey(session, stream) ?: return null
         val streamKey = StreamKey(session, type)
@@ -147,6 +150,20 @@ class CarPlayMediaEngine(
             }
         }
         val listener = object : ScreenStream.Listener by currentScreenListener(type, sink, isCurrent = { streams[streamKey] === screen }) {
+            override fun onFrame(naluBytes: ByteArray) {
+                if (streams[streamKey] === screen) {
+                    if (type == STREAM_TYPE_MAIN_SCREEN) session.noteMainVideoReceived()
+                    sink.onVideoFrame(type, naluBytes)
+                }
+            }
+
+            override fun onFrame(naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long) {
+                if (streams[streamKey] === screen) {
+                    if (type == STREAM_TYPE_MAIN_SCREEN) session.noteMainVideoReceived()
+                    sink.onVideoFrame(type, naluBytes, senderNanos, arrivalNanos)
+                }
+            }
+
             override fun onClosed(cause: Throwable?) {
                 Log.w(
                     TAG,
@@ -233,6 +250,7 @@ class CarPlayMediaEngine(
                 }
 
                 override fun onRtp(rtp: ByteArray, sample: Int) {
+                    session.noteAudioReceived()
                     meta.position.observeRtp(sample)
                     clockProbe.observe(sample, System.nanoTime())?.let { hz ->
                         session.logDebug(

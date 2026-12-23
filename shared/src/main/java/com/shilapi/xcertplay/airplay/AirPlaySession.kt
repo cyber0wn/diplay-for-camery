@@ -62,6 +62,7 @@ interface AirPlayMediaHandler {
     fun onFeedback(session: AirPlaySession): Map<String, Any?>? = null
     fun onTeardown(session: AirPlaySession, type: Int) {}
     fun onSessionClosed(session: AirPlaySession) {}
+    fun hasMainScreenSurface(): Boolean = true
     fun setIapTunnelHandler(handler: ((BlockingDuplexByteStream) -> Boolean)?) {}
     fun onSetupResponseSent(session: AirPlaySession) {}
 }
@@ -129,6 +130,10 @@ class AirPlaySession(
     private var muxedScreenTurns = 0
 
     val host: String = socket.inetAddress?.hostAddress ?: ""
+    @Volatile private var audioReceived = false
+    val hasReceivedAudio: Boolean get() = audioReceived && !closed.get()
+    @Volatile private var mainVideoReceived = false
+    val hasReceivedMainVideo: Boolean get() = mainVideoReceived && !closed.get()
     val localAddress: InetAddress? = socket.localAddress
     private val peerAddress: InetAddress? = socket.inetAddress
     internal val remoteAddress: InetAddress?
@@ -190,6 +195,16 @@ class AirPlaySession(
             listener.onScreenFrameOutput(this, type)
             listener.onVideoFrameRendered(this)
         }
+    }
+
+    /** Called for every decrypted audio packet, so it only writes the first time. */
+    internal fun noteAudioReceived() {
+        if (!audioReceived) audioReceived = true
+    }
+
+    /** Called for every decrypted main-screen frame, so it only writes the first time. */
+    internal fun noteMainVideoReceived() {
+        if (!mainVideoReceived) mainVideoReceived = true
     }
 
     internal fun logTrace(message: String) = trace(message)
@@ -545,6 +560,7 @@ class AirPlaySession(
         var accumulated = ByteArray(0)
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var closeReason = "session closed"
+        var refusalReported = false
         try {
             while (!closed.get()) {
                 val count = input.read(buffer)
@@ -591,7 +607,18 @@ class AirPlaySession(
                     )
                     val handlingStarted = System.nanoTime()
                     val response = try {
-                        handle(request)
+                        // activeCipher, not cipher: a request read together with pair-verify M3 also arrived in clear.
+                        if (activeCipher == null && needsPairVerify(request)) {
+                            debugLog(
+                                AirPlayControlDiagnostics.request(request.method, request.path, request.body.size) +
+                                    " refused before pair-verify",
+                                !refusalReported,
+                            )
+                            refusalReported = true
+                            RtspMessage.Response(status = STATUS_AUTHORIZATION_REQUIRED)
+                        } else {
+                            handle(request)
+                        }
                     } catch (error: Exception) {
                         Log.e(
                             TAG,
@@ -643,6 +670,13 @@ class AirPlaySession(
             debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams")
             close()
         }
+    }
+
+    /** Requests that mutate session state require pair-verify completion first (#1371). */
+    private fun needsPairVerify(request: RtspMessage.Request): Boolean {
+        val path = request.path.lowercase()
+        return request.method in SESSION_METHODS || request.method in BUFFERED_AUDIO_METHODS ||
+            path.endsWith("/feedback") || RtspMessage.isCommandPath(request.path)
     }
 
     private fun handle(request: RtspMessage.Request): RtspMessage.Response {
@@ -1270,6 +1304,8 @@ class AirPlaySession(
         const val STREAM_TYPE_MAIN_HIGH_AUDIO = 102
         const val STREAM_TYPE_DATA = 130
         const val STREAM_TYPE_MAIN_BUFFERED_AUDIO = 103
+        const val STATUS_AUTHORIZATION_REQUIRED = 470
+        private val SESSION_METHODS = setOf("SETUP", "RECORD", "TEARDOWN", "SET_PARAMETER")
         private val BUFFERED_AUDIO_METHODS = setOf("SETRATE", "SETRATEANCHORTIME", "GETANCHOR", "FLUSHBUFFERED")
 
         const val READ_CHUNK_BYTES = 16 * 1024

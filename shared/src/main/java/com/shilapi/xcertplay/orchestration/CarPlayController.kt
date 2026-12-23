@@ -2590,12 +2590,17 @@ class CarPlayController(
     }
 
     private fun handleWirelessHandoffTimeout(generation: Int) {
+        // Query outside wirelessResourceLock because the media sink acquires its own locks.
+        val screenAttached = media.hasMainScreenSurface()
         val timedOut = synchronized(wirelessResourceLock) {
             if (isStaleWirelessRun(generation)) return
-            val rendered = activeSession != null && wirelessConnectionProof.hasRenderedFrame(generation)
+            val session = activeSession
+            val rendered = session != null && wirelessConnectionProof.hasRenderedFrame(generation)
+            val hiddenWithMedia = !screenAttached && session != null &&
+                (session.hasReceivedAudio || session.hasReceivedMainVideo)
             if (pioneerVehicleWireless) {
-                if (activeSession?.isClosed != false) return
-                if (!rendered) {
+                if (session?.isClosed != false) return
+                if (!rendered && !hiddenWithMedia) {
                     failAirPlayStartup(generation, WirelessStartupFailure.AIRPLAY_FIRST_FRAME_TIMEOUT,
                         "AirPlay session activated without a rendered CarPlay frame", WIRELESS_HANDOFF_TIMEOUT_MILLIS)
                     return
@@ -2604,12 +2609,17 @@ class CarPlayController(
                 return
             }
             if (wirelessActiveReported.get() || wirelessTunnelReady.get()) return
-            // A rendered frame proves projection works when optional tunneled control is absent.
-            if (rendered) {
+            // A rendered frame, or active audio/video while CarPlay is hidden (#1215/#1286), proves the session works.
+            if (rendered || hiddenWithMedia) {
                 if (!wirelessActiveReported.compareAndSet(false, true)) return@synchronized false
                 wirelessHandoffFellBack.set(true)
+                val proof = when {
+                    rendered -> "rendered video"
+                    session?.hasReceivedMainVideo == true && !session.hasReceivedAudio -> "iPhone video while CarPlay is hidden"
+                    else -> "iPhone audio while CarPlay is hidden"
+                }
                 // Keep Bluetooth iAP2 until the tunnel actually takes over.
-                debugLog("wireless handoff fallback after rendered video; tunnel iAP2 unavailable; " +
+                debugLog("wireless handoff fallback after $proof; tunnel iAP2 unavailable; " +
                     "preserving AirPlay and keeping the Bluetooth bootstrap for iAP2 control")
                 onStatus(CarPlayStatus.WirelessActiveFallback, generation)
                 false

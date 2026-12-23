@@ -451,6 +451,10 @@ class AndroidMediaSink(
         }
     }
 
+    override fun hasMainScreenSurface(): Boolean = synchronized(videoOwnershipLock) {
+        (surfaces[110] ?: defaultSurface) != null
+    }
+
     fun clearSurface(type: Int, surface: Surface) {
         synchronized(videoOwnershipLock) {
             if (surfaces.remove(type, surface)) videoDecoders[type]?.setSurface(null)
@@ -2035,7 +2039,12 @@ private class AudioRenderer(
     private val diagnosticSession = com.shilapi.xcertplay.pioneer.PioneerWiredSession.current?.id ?: lwipSession
     private var queueObservedNs = 0L
     private var queuePeak = 0
-    private data class AudioPacket(val rtp: ByteArray, val sample: Int, val queuedNs: Long = System.nanoTime())
+    private data class AudioPacket(
+        val rtp: ByteArray,
+        val sample: Int,
+        val queuedNs: Long = System.nanoTime(),
+        val lostBefore: Int = 0,
+    )
 
     private val pcmChannels = if (format.channels >= 2) 2 else 1
     private val voiceFilter = if (voiceFilter && format.sampleRate > 0) VoiceFilter(format.sampleRate, pcmChannels) else null
@@ -2078,6 +2087,17 @@ private class AudioRenderer(
     private val writeExitCounts = linkedMapOf<String, Int>()
     private var clockTrimApplied = true
     private val packetsDropped = AtomicInteger()
+    private val packetsDroppedTotal = AtomicInteger()
+    private val packetsDiscardedTotal = AtomicInteger()
+    private var discardedAtLastTrim = 0
+    private var droppedAtLastTrim = 0
+    private var trimMeasuredReportCount = 0
+    private var headAtPlaybackStart = 0
+    private val lostMusicFill = if (format.audioType == "media") LostMusicFill(format.sampleRate) else null
+    private val sequenceGap = if (lostMusicFill != null) RtpSequenceGap() else null
+    private var silence = ByteArray(0)
+    private var lostFramesFilled = 0L
+    private var underrunsAfterLastWrite = 0
     private val lastArrivalNs = AtomicLong()
     private val maxArrivalGapMs = AtomicLong()
     private val frameBytes = if (format.channels >= 2) 4 else 2
@@ -2141,6 +2161,7 @@ private class AudioRenderer(
             val removed = mediaLagGuard?.recover(queue, sample, AudioPacket::sample, now) ?: 0
             if (removed > 0) {
                 packetsDropped.addAndGet(removed)
+                packetsDiscardedTotal.addAndGet(removed)
                 if (lagRecoveryReports < MAX_REBUFFER_REPORTS) {
                     lagRecoveryReports++
                     report("Audio: stale media packet backlog recovered audioType=${format.audioType} " +
@@ -2155,8 +2176,12 @@ private class AudioRenderer(
                 queue.size, queue.sumOf { it.rtp.size.toLong() }, queue.peek()?.queuedNs ?: 0L, queuePeak)
             queueObservedNs = now
         }
-        if (!started || !queue.offer(AudioPacket(rtp, sample))) {
-            if (started) packetsDropped.incrementAndGet()
+        val lostBefore = if (started) sequenceGap?.lostBefore(rtp) ?: 0 else 0
+        if (!started || !queue.offer(AudioPacket(rtp, sample, lostBefore = lostBefore))) {
+            if (started) {
+                packetsDropped.incrementAndGet()
+                packetsDroppedTotal.incrementAndGet()
+            }
             if (started && !droppedPacketsLogged) {
                 droppedPacketsLogged = true
                 Log.w(TAG, "audio queue full; dropping newest packets to bound latency")
@@ -2396,7 +2421,9 @@ private class AudioRenderer(
         val capacityBytes = built.bufferSizeInFrames * frameBytes
         startThresholdBytes = MediaAudioBuffer.startBytesFor(plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
         // Only music plays long enough for the clocks to drift apart; calls keep their echo reference exact.
-        clockTrim = if (mappedChannel == AudioChannel.MEDIA) MediaClockTrim(format.sampleRate, (startThresholdBytes / frameBytes).toLong()) else null
+        clockTrim = if (mappedChannel == AudioChannel.MEDIA) {
+            MediaClockTrim(format.sampleRate, (startThresholdBytes / frameBytes).toLong(), measuresTarget = true)
+        } else null
         val trackMetadata = runCatching {
             "api=${Build.VERSION.SDK_INT} trackState=${built.state} trackRate=${built.sampleRate} " +
                 "usage=${trackAttributes?.usage} contentType=${trackAttributes?.contentType} " +
@@ -2578,6 +2605,9 @@ private class AudioRenderer(
         }
         val rtp = packet.rtp
         val timestampUs = sampleTimestampUs(packet.sample)
+        if (packet.lostBefore > 0 && format.codec != AudioCodecKind.LPCM) {
+            lostMusicFill?.lossBefore(timestampUs, packet.lostBefore)
+        }
         when (format.codec) {
             AudioCodecKind.LPCM -> writePcm(byteSwapS16(rtp.copyOfRange(12, rtp.size)))
             AudioCodecKind.AAC_LC -> {
@@ -2712,12 +2742,37 @@ private class AudioRenderer(
                     } finally {
                         codec.releaseOutputBuffer(index, false)
                     }
-                    if (copied) writePcm(pcm, 0, size)
+                    if (copied) {
+                        val fill = lostMusicFill?.silenceBefore(info.presentationTimeUs, size / frameBytes, fillLimitFrames()) ?: 0
+                        if (fill > 0) writeSilence(fill)
+                        writePcm(pcm, 0, size)
+                        if (lostMusicFill != null) {
+                            underrunsAfterLastWrite = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                track?.underrunCount ?: 0
+                            } else 0
+                        }
+                    }
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }
                 else -> return
             }
         }
+    }
+
+    /** The start level while the track still plays what it held before this buffer's hole, else 0. */
+    private fun fillLimitFrames(): Int {
+        val track = track ?: return 0
+        val currentUnderruns = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) track.underrunCount else 0
+        if (!playbackStarted || currentUnderruns != underrunsAfterLastWrite) return 0
+        return startThresholdBytes / frameBytes
+    }
+
+    private fun writeSilence(frames: Int) {
+        val bytes = frames * frameBytes
+        if (silence.size < bytes) silence = ByteArray(bytes) else silence.fill(0, 0, bytes)
+        if (lostFramesFilled == 0L) Log.i(TAG, "audio first lost music filled frames=$frames")
+        lostFramesFilled += frames
+        writePcm(silence, 0, bytes)
     }
 
     private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
@@ -2828,6 +2883,9 @@ private class AudioRenderer(
     private fun startPlayback(track: AudioTrack) {
         diagnosticStage = "track-play"
         underrunsAtPlaybackStart = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) track.underrunCount else 0
+        underrunsAfterLastWrite = underrunsAtPlaybackStart
+        headAtPlaybackStart = track.playbackHeadPosition
+        clockTrim?.measureAgain()
         track.play()
         playbackStarted = true
         reportNavigationPlayback(track)
@@ -2862,7 +2920,7 @@ private class AudioRenderer(
             if (result != AudioTrack.SUCCESS) return
             clockTrimApplied = enabled
             // Start a fresh controller after the fixed-rate interval; do not reuse its stale level.
-            clockTrim = MediaClockTrim(format.sampleRate, (startThresholdBytes / frameBytes).toLong())
+            clockTrim = MediaClockTrim(format.sampleRate, (startThresholdBytes / frameBytes).toLong(), measuresTarget = true)
         }
         if (!enabled) return
         val activeTrim = clockTrim ?: return
@@ -2871,8 +2929,26 @@ private class AudioRenderer(
             ?: 0L
         val compressedPcmFrames = compressedRtpFrames * format.sampleRate /
             format.rtpClockRate.coerceAtLeast(1)
-        activeTrim.sample(bufferProgress.queuedBytes(track.playbackHeadPosition) / frameBytes,
-            now, compressedPcmFrames)
+        val discarded = packetsDiscardedTotal.get()
+        if (discarded != discardedAtLastTrim) {
+            discardedAtLastTrim = discarded
+            activeTrim.measureAgain(afterCut = true)
+        }
+        val head = track.playbackHeadPosition
+        val queuedFrames = bufferProgress.queuedBytes(head) / frameBytes
+        val dropped = packetsDroppedTotal.get()
+        if (dropped != droppedAtLastTrim) {
+            droppedAtLastTrim = dropped
+            if (compressedRtpFrames > 0L || queue.size <= 1) activeTrim.overflowed(queuedFrames + compressedPcmFrames)
+        }
+        activeTrim.sample(
+            queuedFrames,
+            now,
+            compressedPcmFrames,
+            headMoving = head != headAtPlaybackStart,
+            arrivedFrameNs = queuedFrameNsSince(activeTrim.lastSampleNs, now),
+        )
+        reportTrimMeasured(activeTrim)
         val rate = activeTrim.rateDue(now) ?: return
         val result = runCatching { track.setPlaybackRate(rate) }.getOrDefault(AudioTrack.ERROR)
         if (result != AudioTrack.SUCCESS) {
@@ -2880,6 +2956,31 @@ private class AudioRenderer(
             clockTrim = null
             report("Audio: clock trim off audioType=${format.audioType} rate=$rate result=$result")
         }
+    }
+
+    private fun reportTrimMeasured(trim: MediaClockTrim) {
+        val measured = trim.takeMeasured() ?: return
+        if (trimMeasuredReportCount >= 10) return
+        trimMeasuredReportCount++
+        runCatching {
+            report(MediaClockTrimLines.measured(measured.targetFrames, measured.startFrames, measured.shortfallFrames))
+        }
+    }
+
+    /** For the packets queued since [sinceNs], the frames each adds to the queue times how long it has waited. */
+    private fun queuedFrameNsSince(sinceNs: Long, nowNs: Long): Double {
+        val clockRate = format.rtpClockRate.coerceAtLeast(1)
+        var frameNs = 0.0
+        var previousSample: Int? = null
+        for (packet in queue) {
+            val previous = previousSample
+            previousSample = packet.sample
+            if (previous == null || packet.queuedNs <= sinceNs) continue
+            val rtpFrames = (packet.sample.toLong() - previous) and 0xffff_ffffL
+            if (rtpFrames > clockRate) continue
+            frameNs += rtpFrames.toDouble() * format.sampleRate / clockRate * (nowNs - packet.queuedNs)
+        }
+        return frameNs
     }
 
     private fun maintainPlaybackBuffer() {
