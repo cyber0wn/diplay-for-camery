@@ -167,7 +167,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             if(initial==11 && !early) {
                 var recoveries=0
                 while(true) {
-                    awaitWifiReady(if(recoveries==0)1_500 else 3_000)
+                    awaitWifiReady(if(recoveries==0)500 else 1_500)
                     onPreparation("")
                     try {
                         commands.run(if(localOnly) HotspotProbeAction.PREPARE_LOCAL_ONLY else HotspotProbeAction.PREPARE)
@@ -324,7 +324,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         }
     }
 
-    private fun awaitWifiReady(quietMillis: Long=1_500) {
+    private fun awaitWifiReady(quietMillis: Long=500) {
         val started=SystemClock.elapsedRealtime()
         val deadline=minOf(startupDeadline,started+45_000)
         var stableSince=0L
@@ -364,7 +364,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                         return
                     }
                 } else stableSince=0
-                Thread.sleep(200)
+                Thread.sleep(50)
             }
             throw com.shilapi.xcertplay.network.WirelessStartupException(
                 com.shilapi.xcertplay.network.WirelessStartupFailure.HOTSPOT_NOT_READY,"Wi-Fi 未就绪，请重试",45_000)

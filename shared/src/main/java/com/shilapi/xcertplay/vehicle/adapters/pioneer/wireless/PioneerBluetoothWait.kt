@@ -14,6 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Broadcasts only wake the waiter: the selected device is always verified through read-only OEM Binder queries. */
 internal object PioneerBluetoothWait {
     const val TIMEOUT_MILLIS = 120_000L
+    private const val FAST_POLL_WINDOW_MILLIS = 10_000L
+    private const val FAST_POLL_INTERVAL_MILLIS = 250L
+    private const val SLOW_POLL_INTERVAL_MILLIS = 1_000L
     private val actions=listOf(
         "jp.pioneer.ceam.bluetooth.adapter.action.CONNECTION_STATE_CHANGED",
         "jp.pioneer.ceam.bluetooth.adapter.action.AUTO_CONNECT_SUCCESS",
@@ -58,11 +61,16 @@ internal object PioneerBluetoothWait {
                 if(!announced) { announced=true;waiting();log("Vehicle Bluetooth waiting remainingMs=$remaining receiver=$registered") }
                 synchronized(signal) {
                     // Do not lose a notification received during the state query.
-                    val pollAt=SystemClock.elapsedRealtime()+minOf(1000,remaining)
-                    while(notifications.get()==observed && !cancelled()) {
-                        val pause=pollAt-SystemClock.elapsedRealtime()
-                        if(pause<=0) break
-                        signal.wait(minOf(250,pause))
+                    val pollInterval = if (SystemClock.elapsedRealtime() - start < FAST_POLL_WINDOW_MILLIS) {
+                        FAST_POLL_INTERVAL_MILLIS
+                    } else {
+                        SLOW_POLL_INTERVAL_MILLIS
+                    }
+                    val pollAt = SystemClock.elapsedRealtime() + minOf(pollInterval, remaining)
+                    while (notifications.get() == observed && !cancelled()) {
+                        val pause = pollAt - SystemClock.elapsedRealtime()
+                        if (pause <= 0) break
+                        signal.wait(minOf(FAST_POLL_INTERVAL_MILLIS, pause))
                     }
                 }
             }

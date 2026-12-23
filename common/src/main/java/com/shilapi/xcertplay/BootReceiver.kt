@@ -58,7 +58,11 @@ class BootReceiver : BroadcastReceiver() {
         }
         val pioneer = gateApplies(context)
         if (fromUsb && !pioneer) return
-        if (first && pioneer) prepareBootAp(context, "boot_broadcast")
+        if (first && pioneer) {
+            prepareBootAp(context, "boot_broadcast")
+            com.shilapi.xcertplay.pioneer.PioneerRootSession.start(context.applicationContext)
+            prewarmMfiIdentity(context.applicationContext)
+        }
         val settle = (fromUsb || fromThirdParty) && !hasReceivedBootBroadcast(context)
         if (pioneer && !launchGateReady(settle, intent.getLongExtra(READY_AT, 0))) {
             scheduleGateCheck(context, fromThirdParty, intent.getLongExtra(DEADLINE, 0), fromUsb, settle)
@@ -155,6 +159,17 @@ class BootReceiver : BroadcastReceiver() {
             if (gateApplies(context) && AirPlayPersistence.loadAutoStartOnBoot(context) &&
                 Disclaimer.acceptedForCurrentVersion(context) && !CarPlayBackgroundSession.hasSession()) {
                 PioneerBootApFrequency.prepare(context, source)
+            }
+        }
+
+        private fun prewarmMfiIdentity(appContext: Context) {
+            Thread({
+                runCatching {
+                    DiPlayBootstrap.ensure(appContext, AirPlayPersistence.loadMfiTarget(appContext))
+                }
+            }, "diplay-mfi-prewarm").apply {
+                isDaemon = true
+                start()
             }
         }
 

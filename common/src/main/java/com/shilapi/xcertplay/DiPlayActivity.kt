@@ -418,6 +418,19 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this,
             "UI_ROUTE home create action=${intent.action} page=${intent.getStringExtra("page")} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")
         PioneerDebugIntegration.ensure(this)
+        if (AirPlayPersistence.loadWirelessEnabled(this) &&
+            com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported()) {
+            // Start root service and MFi loading early while DiPlayActivity routes to CarPlayHostActivity.
+            com.shilapi.xcertplay.pioneer.PioneerRootSession.start(applicationContext)
+            val mfiTarget = AirPlayPersistence.loadMfiTarget(applicationContext)
+            val app = applicationContext
+            Thread({
+                runCatching { DiPlayBootstrap.ensure(app, mfiTarget) }
+            }, "diplay-mfi-prewarm").apply {
+                isDaemon = true
+                start()
+            }
+        }
         com.shilapi.xcertplay.vehicle.runtime.VehicleMediaRuntime.prepareCompanion(this)
         com.shilapi.xcertplay.pioneer.CamryDayNight.start()
         com.shilapi.xcertplay.pioneer.CamryApplicationDefaults.applyOnce(applicationContext)

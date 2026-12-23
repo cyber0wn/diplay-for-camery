@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.os.SystemClock
+import android.system.Os
 import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
 import com.shilapi.xcertplay.pioneer.PioneerRootIpc
 import com.shilapi.xcertplay.pioneer.PioneerRootSession
@@ -51,6 +52,10 @@ object PioneerBootApFrequency {
         fun apState() = getState.invoke(wifi) as Int
         fun active() = PioneerHotspotRetention.keepMode(context)
         val initialState = apState()
+        if (initialState == 13) {
+            handleLateEnabledAp(context, source, boot, attempts, retained, wifi, ::apState, ::active)
+            return
+        }
         if (initialState !in 11..12) {
             log(context, "MISSED", source, initialState.toString())
             return
@@ -115,6 +120,92 @@ object PioneerBootApFrequency {
                 log(context, outcome, source)
             }
         }
+    }
+
+    /**
+     * On cold boot, Android 7.1 often delivers BOOT_COMPLETED after the OEM AP has already started
+     * on 2.4 GHz. Switch it to 5 GHz in the background instead of deferring the restart until the
+     * user's connection flow reaches WirelessModule.AP.
+     */
+    private fun handleLateEnabledAp(
+        context: Context,
+        source: String,
+        boot: String,
+        attempts: android.content.SharedPreferences,
+        retained: JSONObject,
+        wifi: WifiManager,
+        apState: () -> Int,
+        active: () -> Boolean,
+    ) {
+        if (attempts.getString("bandSwitchBoot", null) == boot) {
+            log(context, "SKIP_ALREADY_SWITCHED", source)
+            return
+        }
+        val prepDeadline = SystemClock.uptimeMillis() + 90_000
+        while (SystemClock.elapsedRealtime() - SystemClock.uptimeMillis() > 86_400_000L && active()) {
+            if (SystemClock.uptimeMillis() >= prepDeadline) {
+                log(context, "CLOCK_NOT_READY", source)
+                return
+            }
+            Thread.sleep(100)
+        }
+        if (!active()) return
+        val mode = PioneerRootSession.request(context, "PROBE", JSONObject().put("action", "WIFI_POLICY"),
+            15_000, active).getInt("mode")
+        if (mode != 2) {
+            log(context, "SKIP_MODE", source, mode.toString())
+            return
+        }
+        FileOutputStream(File(context.filesDir, HOTSPOT_LOCK), true).channel.use { channel ->
+            val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
+            if (lock == null) {
+                log(context, "SKIP_CONNECTION_OWNS_AP", source)
+                return
+            }
+            lock.use {
+                val config = wifi.javaClass.getMethod("getWifiApConfiguration").invoke(wifi) as? WifiConfiguration
+                if (config?.SSID != retained.optString("ssid")) {
+                    log(context, "SKIP_CONFIGURATION", source)
+                    return
+                }
+                if (apState() != 13 || !active()) return
+                val frequency = readBcm1Frequency(context, active)
+                if (frequency != null && frequency in 5000..5924) {
+                    attempts.edit().putString(ATTEMPT_BOOT, boot).apply()
+                    log(context, "ALREADY_5GHZ", source, frequency.toString())
+                    return
+                }
+                check(attempts.edit().putString(ATTEMPT_BOOT, boot).putString("bandSwitchBoot", boot).commit())
+                log(context, "SUBMIT_LATE_5GHZ", source, frequency?.toString() ?: "unknown")
+                RootCommand(context, UUID.randomUUID().toString().replace("-", ""), { !active() }, {})
+                    .run(HotspotProbeAction.FIVE_GHZ)
+                log(context, "SWITCHED_5GHZ", source)
+            }
+        }
+    }
+
+    private fun readBcm1Frequency(context: Context, active: () -> Boolean): Int? {
+        val binary = File(context.codeCacheDir, "pioneer-wifi-audit")
+        if (!binary.isFile) {
+            val temp = File(context.codeCacheDir, "wifi-audit-${UUID.randomUUID()}")
+            try {
+                context.assets.open("pioneer-wifi-audit").use { input -> temp.outputStream().use { input.copyTo(it) } }
+                Os.chmod(temp.path, 448)
+                if (!temp.renameTo(binary)) return null
+            } finally { temp.delete() }
+        }
+        val deadline = SystemClock.elapsedRealtime() + 3_000
+        while (active() && SystemClock.elapsedRealtime() < deadline) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
+            val process = ProcessBuilder(binary.path).redirectErrorStream(true).start()
+            val text = runCatching { BoundedProcessOutput.read(process, remaining, { !active() }) }.getOrNull()
+            val frequency = text?.let { Regex("(?m)^frequency_mhz=(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            if (frequency != null) return frequency
+            val pause = (deadline - SystemClock.elapsedRealtime()).coerceAtMost(100)
+            if (pause > 0) Thread.sleep(pause)
+        }
+        return null
     }
 
     private fun log(context: Context, outcome: String, source: String, detail: String = "-") {

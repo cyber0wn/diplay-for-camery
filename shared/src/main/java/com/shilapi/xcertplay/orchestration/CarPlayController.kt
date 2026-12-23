@@ -1679,17 +1679,72 @@ class CarPlayController(
                     pausedByDiPlay = BydBluetoothSuspend.isSuspendedByUs(appContext),
                 )?.let { throw BluetoothRadioCheck.failure(it) }
             }
-            val hotspotInfo = if (pioneerVehicleWireless) {
-                val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
-                modules.ensure(
-                    WirelessModule.AP,
-                    maxAttempts = 2,
-                    reset = ::resetWirelessApModule,
-                    shouldRetry = { it.isRetryableWirelessFailure() },
-                ) { startWirelessHotspot(generation, retryDeadline) }
-            } else {
-                startWirelessHotspot(generation)
+            val resolvedApSsid = java.util.concurrent.atomic.AtomicReference<String?>()
+            val apSsidFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+            val apSsidReady = java.util.concurrent.CountDownLatch(1)
+            fun resolveParallelSsid(): String {
+                while (true) {
+                    if (isStaleWirelessRun(generation) || pioneerWirelessCancelled.get()) {
+                        throw java.io.InterruptedIOException("Parallel Bluetooth SSID wait cancelled")
+                    }
+                    if (apSsidReady.await(100, TimeUnit.MILLISECONDS)) {
+                        apSsidFailure.get()?.let { throw it }
+                        return checkNotNull(resolvedApSsid.get()) { "Hotspot SSID unavailable" }
+                    }
+                }
             }
+            var parallelBt: ParallelWirelessPreparation<PioneerBluetoothBootstrap>? = null
+            if (pioneerVehicleWireless) {
+                // Start waiting for OEM Bluetooth + RFCOMM + iAP2 link open concurrently with 5 GHz AP bring-up.
+                // Authentication still waits for resolveParallelSsid() so the confirmed AP SSID is sent.
+                val task = ParallelWirelessPreparation<PioneerBluetoothBootstrap>(
+                    name = "pioneer-bt-prepare",
+                    onFailure = {
+                        debugLog("Parallel Pioneer Bluetooth preparation failed: ${it.javaClass.simpleName}:${it.message}")
+                    },
+                ) {
+                    awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
+                    preparePioneerBluetooth(generation, pioneerWirelessCancelled, ::resolveParallelSsid)
+                }
+                val started = synchronized(wirelessResourceLock) {
+                    if (isStaleWirelessRun(generation) || pioneerWirelessCancelled.get()) {
+                        false
+                    } else {
+                        pioneerBluetoothPreparation = task
+                        true
+                    }
+                }
+                if (!started) return
+                parallelBt = task
+                task.start()
+            }
+            val hotspotInfo = try {
+                if (pioneerVehicleWireless) {
+                    val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
+                    modules.ensure(
+                        WirelessModule.AP,
+                        maxAttempts = 2,
+                        reset = ::resetWirelessApModule,
+                        shouldRetry = { it.isRetryableWirelessFailure() },
+                    ) { startWirelessHotspot(generation, retryDeadline) }
+                } else {
+                    startWirelessHotspot(generation)
+                }
+            } catch (failure: Throwable) {
+                apSsidFailure.set(failure)
+                apSsidReady.countDown()
+                if (parallelBt != null) {
+                    parallelBt.cancel()
+                    closeBluetoothBootstrapTransport()
+                    synchronized(wirelessResourceLock) {
+                        if (pioneerBluetoothPreparation === parallelBt) pioneerBluetoothPreparation = null
+                    }
+                    runCatching { parallelBt.close() }
+                }
+                throw failure
+            }
+            resolvedApSsid.set(hotspotInfo.ssid)
+            apSsidReady.countDown()
             if (pioneerVehicleWireless) {
                 wirelessEvidence(generation, "HOTSPOT_READY")
             }
@@ -1698,6 +1753,7 @@ class CarPlayController(
             }
             vehicleWirelessStep(ConnectionStep.NETWORK,generation)
             if (pioneerVehicleWireless) {
+                var usedParallelAttempt = false
                 serialPioneerBluetooth = modules.ensure(
                     WirelessModule.BLUETOOTH,
                     maxAttempts = 3,
@@ -1705,13 +1761,23 @@ class CarPlayController(
                     reset = ::resetPioneerBluetoothModule,
                     shouldRetry = { it.isRetryableWirelessFailure() },
                 ) {
-                    awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
-                    rebuildPioneerBluetoothBootstrap(
-                        generation,
-                        hotspotInfo.ssid,
-                        previous = null,
-                        cancelled = pioneerWirelessCancelled,
-                    )
+                    val prepared = parallelBt
+                    if (!usedParallelAttempt && prepared != null) {
+                        usedParallelAttempt = true
+                        val bootstrap = prepared.await { isStaleWirelessRun(generation) || pioneerWirelessCancelled.get() }
+                        synchronized(wirelessResourceLock) {
+                            if (pioneerBluetoothPreparation === prepared) pioneerBluetoothPreparation = null
+                        }
+                        bootstrap
+                    } else {
+                        awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
+                        rebuildPioneerBluetoothBootstrap(
+                            generation,
+                            hotspotInfo.ssid,
+                            previous = null,
+                            cancelled = pioneerWirelessCancelled,
+                        )
+                    }
                 }
             }
             pauseWifiScans(hotspotInfo.backend)
@@ -2602,12 +2668,16 @@ class CarPlayController(
     }
 
     private fun resetPioneerBluetoothModule() {
+        val preparing = synchronized(wirelessResourceLock) {
+            pioneerBluetoothPreparation?.cancel()
+            pioneerBluetoothPreparation
+        }
         closeBluetoothBootstrapTransport()
+        preparing?.let { runCatching { it.close() } }
         val connection = synchronized(wirelessResourceLock) {
             val current = pioneerWirelessConnection
             pioneerWirelessConnection = null
-            pioneerBluetoothPreparation?.cancel()
-            pioneerBluetoothPreparation = null
+            if (pioneerBluetoothPreparation === preparing) pioneerBluetoothPreparation = null
             instantBluetoothLink = null
             current
         }
