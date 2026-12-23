@@ -76,10 +76,10 @@ class AudioRebufferDiagnosticsTest {
             // Check queue full flag reset when queue is empty
             set("droppedPacketsLogged", true)
             val audioPacketClass = Class.forName("com.shilapi.xcertplay.media.AudioRenderer\$AudioPacket")
-            val packetConstructor = audioPacketClass.declaredConstructors.first { it.parameterCount == 3 }
+            val packetConstructor = audioPacketClass.declaredConstructors.first { it.parameterCount == 4 }
                 .apply { isAccessible = true }
             val dummyRtp = ByteArray(12 + 100)
-            val packetInstance = packetConstructor.newInstance(dummyRtp, 0, System.nanoTime())
+            val packetInstance = packetConstructor.newInstance(dummyRtp, 0, System.nanoTime(), 0)
 
             type.getDeclaredMethod("handle", audioPacketClass).apply { isAccessible = true }.invoke(renderer, packetInstance)
 
@@ -161,10 +161,10 @@ class AudioRebufferDiagnosticsTest {
             set("started", true)
             set("running", true)
             val audioPacketClass = Class.forName("com.shilapi.xcertplay.media.AudioRenderer\$AudioPacket")
-            val packetConstructor = audioPacketClass.declaredConstructors.first { it.parameterCount == 3 }
+            val packetConstructor = audioPacketClass.declaredConstructors.first { it.parameterCount == 4 }
                 .apply { isAccessible = true }
             val dummyRtp = ByteArray(12 + 100)
-            val packetInstance = packetConstructor.newInstance(dummyRtp, 0, System.nanoTime())
+            val packetInstance = packetConstructor.newInstance(dummyRtp, 0, System.nanoTime(), 0)
 
             @Suppress("UNCHECKED_CAST")
             val queue = get("queue") as java.util.concurrent.BlockingQueue<Any>
