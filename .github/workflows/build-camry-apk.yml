@@ -16,6 +16,10 @@ on:
         description: Run unit tests and lint before building the APK
         type: boolean
         default: true
+      apk_tag:
+        description: Optional tag appended to APK filename (e.g. fastboot, v1); defaults to Git tag or build_type-sha
+        type: string
+        default: ''
 
 concurrency:
   group: build-camry-apk-${{ github.ref }}
@@ -198,11 +202,80 @@ jobs:
             ./gradlew -PdiplaySourceOnly=true -Pdiplay.analytics=none --build-cache :mobile:assembleDebug --stacktrace
           fi
 
+      - name: Package named APK
+        id: package_apk
+        env:
+          HAS_MFI: ${{ steps.provision.outputs.has_mfi }}
+          BUILD_TYPE: ${{ steps.provision.outputs.build_type }}
+          INPUT_TAG: ${{ github.event.inputs.apk_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, shutil, subprocess
+
+          gradle = pathlib.Path("mobile/build.gradle.kts").read_text(encoding="utf-8")
+          m = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', gradle, re.M)
+          version_name = m.group(1).strip() if m else "DiPlay-Camry"
+          vm = re.search(r'(\d+(?:\.\d+)+)', version_name)
+          version_num = vm.group(1) if vm else "unknown"
+
+          build_type = (os.environ.get("BUILD_TYPE") or "debug").strip()
+          has_mfi = os.environ.get("HAS_MFI") == "true"
+          short_sha = (os.environ.get("COMMIT_SHA") or "")[:7] or "local"
+
+          raw_tag = (os.environ.get("INPUT_TAG") or "").strip()
+          if not raw_tag:
+              if os.environ.get("REF_TYPE") == "tag" and os.environ.get("REF_NAME"):
+                  raw_tag = os.environ["REF_NAME"].strip()
+              else:
+                  p = subprocess.run(
+                      ["git", "describe", "--tags", "--exact-match", "HEAD"],
+                      capture_output=True, text=True,
+                  )
+                  if p.returncode == 0 and p.stdout.strip():
+                      raw_tag = p.stdout.strip()
+          if not raw_tag:
+              raw_tag = f"{build_type}-{short_sha}"
+          if not has_mfi and "source-only" not in raw_tag:
+              raw_tag = f"{raw_tag}-source-only"
+
+          def sanitize(text: str) -> str:
+              s = re.sub(r'[\\/:*?"<>|\s]+', "-", text)
+              s = re.sub(r"-{2,}", "-", s).strip("-.")
+              return s
+
+          safe_tag = sanitize(raw_tag) or f"{build_type}-{short_sha}"
+          safe_version_name = sanitize(version_name) or "DiPlay-Camry"
+          apk_filename = f"{safe_version_name}_{safe_tag}.apk"
+
+          ascii_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", safe_tag).strip("-.")
+          if not ascii_tag:
+              ascii_tag = f"{build_type}-{short_sha}" + ("" if has_mfi else "-source-only")
+          artifact_name = f"DiPlay-Camry-{version_num}-{ascii_tag}"
+
+          apks = sorted(pathlib.Path("mobile/build/outputs/apk").rglob("*.apk"))
+          if not apks:
+              raise SystemExit("No built APK found under mobile/build/outputs/apk")
+          src = apks[0]
+          out_dir = pathlib.Path("mobile/build/outputs/named")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          dst = out_dir / apk_filename
+          shutil.copy2(src, dst)
+          print(f"Packaged APK: {src} -> {dst} ({dst.stat().st_size} bytes)")
+          print(f"Artifact name: {artifact_name}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"apk_filename={apk_filename}\n")
+              gh_out.write(f"artifact_name={artifact_name}\n")
+          PY
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DiPlay-Camry-${{ steps.provision.outputs.build_type }}-${{ steps.provision.outputs.has_mfi == 'true' && 'standalone' || 'source-only' }}
-          path: mobile/build/outputs/apk/**/*.apk
+          name: ${{ steps.package_apk.outputs.artifact_name }}
+          path: mobile/build/outputs/named/*.apk
           if-no-files-found: error
           retention-days: 14
 
