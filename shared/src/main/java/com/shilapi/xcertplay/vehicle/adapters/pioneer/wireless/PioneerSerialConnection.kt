@@ -144,12 +144,18 @@ internal class PioneerSerialConnection(
                 "目标配对已变化"
             }
             val foreignChanges = clearForeignAppleSerialProfiles(paired)
-            check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
+            if (foreignChanges.isNotEmpty()) {
+                check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
+            }
             refreshStableDevice(reuseRecent = foreignChanges.isEmpty())
             val selectedChanged = ensureSelectedPhoneAppleSerial()
             refreshStableDevice(reuseRecent = !selectedChanged)
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
-            check(idle()) { "连接前串口已被占用" }
+            if (foreignChanges.isNotEmpty() || selectedChanged) {
+                check(idle()) { "连接前串口已被占用" }
+            } else {
+                check(binder.query(134, 0) == listOf(0, 0)) { "连接前串口已被占用" }
+            }
             check(!cancelled.get()) { "测试已停止" }
             log("连接前回调统计 ${PioneerBlueforceNative.stats()}；清空旧流，避免配置阶段残留字节")
             check(PioneerBlueforceNative.close() == 0) { "连接前注销失败" }

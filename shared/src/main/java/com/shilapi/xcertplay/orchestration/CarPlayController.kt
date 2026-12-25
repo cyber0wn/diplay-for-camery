@@ -1728,6 +1728,17 @@ class CarPlayController(
                 )
                 task.start()
             }
+            fun abortParallelBluetooth(failure: Throwable) {
+                apSsidFailure.set(failure)
+                apSsidReady.countDown()
+                val task = parallelBt ?: return
+                task.cancel()
+                closeBluetoothBootstrapTransport()
+                synchronized(wirelessResourceLock) {
+                    if (pioneerBluetoothPreparation === task) pioneerBluetoothPreparation = null
+                }
+                runCatching { task.close() }
+            }
             val hotspotInfo = try {
                 if (pioneerVehicleWireless) {
                     connectionProgress?.task(
@@ -1745,16 +1756,7 @@ class CarPlayController(
                     startWirelessHotspot(generation)
                 }
             } catch (failure: Throwable) {
-                apSsidFailure.set(failure)
-                apSsidReady.countDown()
-                if (parallelBt != null) {
-                    parallelBt.cancel()
-                    closeBluetoothBootstrapTransport()
-                    synchronized(wirelessResourceLock) {
-                        if (pioneerBluetoothPreparation === parallelBt) pioneerBluetoothPreparation = null
-                    }
-                    runCatching { parallelBt.close() }
-                }
+                abortParallelBluetooth(failure)
                 throw failure
             }
             resolvedApSsid.set(hotspotInfo.ssid)
@@ -1766,6 +1768,196 @@ class CarPlayController(
                 return
             }
             vehicleWirelessStep(ConnectionStep.NETWORK,generation)
+            var startedBonjour: CarPlayBonjour? = null
+            val deviceIdentifier: String
+            val hostAddress: InetAddress
+            val hostAddressText: String
+            val hostBluetoothMac: String
+            val listenerPort: Int
+            val wirelessAirPlayConfig: AirPlayConfig
+            val diagnostics: WirelessStartupDiagnostics
+            val device: BluetoothDevice?
+            try {
+                pauseWifiScans(hotspotInfo.backend)
+                val startedHotspot = hotspot
+                wirelessConnectionProof.begin(generation) {
+                    if (!isStaleWirelessRun(generation)) startedHotspot?.onCarPlayConfirmed()
+                }
+                val preferredFamily = HotspotAddressPolicy.parseFamily(
+                    appContext.getSharedPreferences(WIRELESS_PREFS, Context.MODE_PRIVATE)
+                        .getString(HOTSPOT_FAMILY_PREFERENCE_KEY, null),
+                )
+                val addressRecovery = HotspotAddressRecovery(
+                    sample = { hotspotCandidates(hotspotInfo, fallbackToSnapshot = false) },
+                    cancelled = { isStaleWirelessRun(generation) },
+                    pause = Thread::sleep,
+                    log = { if (!isStaleWirelessRun(generation)) debugLog(it) },
+                )
+                val candidates = addressRecovery.awaitCandidates(hotspotCandidates(hotspotInfo), preferredFamily)
+                hostAddress = HotspotAddressPolicy.select(candidates, preferredFamily)
+                    ?: hotspotInfo.hostAddress
+                    ?: throw IOException(
+                        "Wireless hotspot did not provide a usable host address",
+                    )
+                synchronized(wirelessResourceLock) {
+                    if (isStaleWirelessRun(generation)) return
+                    wirelessPublishedAddress = hostAddress
+                    wirelessAlternateAddress = HotspotAddressPolicy.alternateFamilyCandidate(candidates, hostAddress)
+                    wirelessAddressRecovery = addressRecovery
+                }
+                if (
+                    hostAddress is Inet6Address &&
+                    (!hostAddress.isLinkLocalAddress || hostAddress.scopeId == 0)
+                ) {
+                    throw IOException(
+                        "Wireless hotspot link-local IPv6 address is not scoped",
+                    )
+                }
+                hostAddressText = hostAddressText(hostAddress)
+                deviceIdentifier = hotspotInfo.bssid
+                    ?.takeUnless { it.equals(ADAPTER_ADDRESS_PLACEHOLDER, ignoreCase = true) }
+                    ?: airPlayConfig.deviceId
+                debugLog(
+                    "wireless hotspot backend=${hotspotInfo.backend.label} " +
+                        "iface=${hotspotInfo.interfaceName ?: "unknown"} " +
+                        "family=${if (hostAddress is Inet6Address) "IPv6" else "IPv4"} " +
+                        "preference=${preferredFamily ?: "default"} " +
+                        "alternate=${wirelessAlternateAddress != null} " +
+                        "identitySource=${if (deviceIdentifier == hotspotInfo.bssid) "interface" else "saved"} " +
+                        "host=$hostAddressText " +
+                        "band=${hotspotInfo.bandLabel} channel=${hotspotInfo.channel} " +
+                        "frequency=${hotspotInfo.frequencyMHz?.toString() ?: "unknown"}MHz",
+                )
+                val receiveDiagnostics = WirelessReceiveDiagnostics(hotspotInfo.interfaceName)
+                diagnostics = WirelessStartupDiagnostics(
+                    sample = {
+                        "${WirelessInterfaceDiagnostics.snapshot(hotspotInfo.interfaceName)} " +
+                            "${startedHotspot?.connectionDiagnosticSnapshot() ?: "association=unknown"} " +
+                            (startedBonjour?.diagnosticSnapshot() ?: "bonjour=not_started") + "\n" +
+                            receiveDiagnostics.snapshot()
+                    },
+                    log = { message -> if (!isStaleWirelessRun(generation)) debugLog(message) },
+                )
+                wirelessDiagnostics = diagnostics
+                onStatus(
+                    CarPlayStatus.HotspotReady(
+                        ssid = hotspotInfo.ssid,
+                        band = hotspotInfo.bandLabel,
+                        channel = hotspotInfo.channel,
+                        bssid = deviceIdentifier,
+                        address = hostAddressText,
+                        backend = hotspotInfo.backend.label,
+                    ),
+                )
+                onStatus(CarPlayStatus.WaitingForPairedIphone)
+
+                val adapter = if (!pioneerVehicleWireless) {
+                    currentBluetoothAdapter() ?: throw BluetoothRadioCheck.failure(BluetoothRadioCheck.NO_ADAPTER)
+                } else null
+                device = adapter?.let {
+                    val recovered = BydBluetoothSuspend.resumeAndWait(appContext, it)
+                    if (it.state == BluetoothAdapter.STATE_TURNING_ON) {
+                        awaitBluetoothEnabled(it, timeoutMillis = 3_000L)
+                    }
+                    if (!it.isEnabled) throw IOException(BluetoothRadioCheck.RADIO_OFF)
+                    if (!recovered) throw IOException("Bluetooth recovery did not complete before the handshake")
+                    selectWirelessBluetoothDevice(it)
+                }
+                hostBluetoothMac = if (pioneerVehicleWireless) {
+                    com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.localBluetoothAddress()
+                } else {
+                    accessoryBluetoothMac(checkNotNull(adapter))
+                }
+                debugLog("wireless Bluetooth transport=local")
+                if (device != null) debugLog(
+                    "wireless selected Bluetooth target name=${device.name ?: "unknown"} " +
+                        "address=${device.address} localBt=$hostBluetoothMac",
+                )
+                wirelessAirPlayConfig = airPlayConfig.copy(
+                    deviceId = deviceIdentifier,
+                    btMac = hostBluetoothMac,
+                    // Only adapted Pioneer firmware needs carnetserver's forwarded ports.
+                    // Other phones/head units keep upstream's control port and ephemeral stream ports.
+                    port = if(pioneerVehicleWireless) 0 else if (com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.enabled(appContext)) 8721 else airPlayConfig.port,
+                    pinInboundPorts = !pioneerVehicleWireless && (airPlayConfig.pinInboundPorts ||
+                        com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.enabled(appContext)),
+                )
+
+                onStatus(CarPlayStatus.AttachingNetwork)
+                val service = awaitVpnService()
+                    ?: throw IOException("Could not bind the CarPlay AirPlay service")
+                synchronized(wirelessResourceLock) {
+                    if (isStaleWirelessRun(generation)) return
+                    startedHotspot?.validateReady()
+                    when (
+                        val result = service.attachWireless(
+                            bindAddress = hostAddress,
+                            config = wirelessAirPlayConfig,
+                            identity = identity,
+                            pairings = pairings,
+                            mfi = mfi,
+                            listener = wirelessSessionListener(generation, watchdog, modules),
+                            listenerIdentity = watchdog.listener,
+                            media = media,
+                            additionalBindAddresses = hotspotInfo.hostAddresses.filter { it != hostAddress },
+                        )
+                    ) {
+                        CarPlayVpnService.AttachResult.Started -> Unit
+                        CarPlayVpnService.AttachResult.AlreadyStarted ->
+                            throw IOException("Wireless AirPlay transport is already attached")
+                        is CarPlayVpnService.AttachResult.Failed -> {
+                            debugLog("wireless AirPlay listener attach failed detail=${service.lastAttachFailure}")
+                            throw IOException(result.message)
+                        }
+                    }
+                }
+                listenerPort = service.boundPort() ?: wirelessAirPlayConfig.port
+                val advertisedAirPlayConfig = wirelessAirPlayConfig.copy(port = listenerPort)
+                debugLog(
+                    "wireless AirPlay listener attached bind=$hostAddressText " +
+                        "port=$listenerPort" +
+                        (if (listenerPort != airPlayConfig.port) " (preferred ${airPlayConfig.port} in use)" else ""),
+                )
+                if (isStaleWirelessRun(generation)) {
+                    return
+                }
+
+                val bonjourClient = CarPlayBonjour(
+                    context = appContext,
+                    config = advertisedAirPlayConfig,
+                    identity = identity,
+                    advertisedHost = hostAddress.hostAddress,
+                    // Bind discovery and its connect probe to the same AP/address family as AirPlay.
+                    // The car hotspot previously used system NSD, which could resolve another interface
+                    // or IPv6 while the listener/probe was bound to the AP's IPv4 address.
+                    useInterfaceMdns = true,
+                    onEvent = { event -> debugLog("wireless bonjour: ${event.diagnosticSummary()}") },
+                    additionalAddresses = hotspotInfo.hostAddresses.filter { it != hostAddress },
+                    avoidIpv4ReverseLookup = pioneerVehicleWireless,
+                )
+                bonjourClient.timingLog = ::connectionDiagnostic
+                synchronized(wirelessResourceLock) {
+                    if (isStaleWirelessRun(generation)) return
+                    bonjour = bonjourClient
+                    val validateStarted = System.nanoTime()
+                    startedHotspot?.validateReady()
+                    connectionDiagnostic("hotspot validateReady elapsedMs=${elapsedMillis(validateStarted)}")
+                    val bonjourStarted = System.nanoTime()
+                    bonjourClient.start()
+                    connectionDiagnostic("bonjour start elapsedMs=${elapsedMillis(bonjourStarted)}")
+                }
+                startedBonjour = bonjourClient
+                if (pioneerVehicleWireless) wirelessEvidence(generation, "RECEIVER_READY")
+                diagnostics.start()
+                debugLog("wireless Bonjour services started mode=interface iface=${hotspotInfo.interfaceName ?: "unknown"}")
+                if (isStaleWirelessRun(generation)) {
+                    return
+                }
+            } catch (failure: Throwable) {
+                if (pioneerVehicleWireless) abortParallelBluetooth(failure)
+                throw failure
+            }
+
             if (pioneerVehicleWireless) {
                 var usedParallelAttempt = false
                 serialPioneerBluetooth = modules.ensure(
@@ -1794,179 +1986,7 @@ class CarPlayController(
                     }
                 }
             }
-            pauseWifiScans(hotspotInfo.backend)
             val startedHotspot = hotspot
-            wirelessConnectionProof.begin(generation) {
-                if (!isStaleWirelessRun(generation)) startedHotspot?.onCarPlayConfirmed()
-            }
-            val preferredFamily = HotspotAddressPolicy.parseFamily(
-                appContext.getSharedPreferences(WIRELESS_PREFS, Context.MODE_PRIVATE)
-                    .getString(HOTSPOT_FAMILY_PREFERENCE_KEY, null),
-            )
-            val addressRecovery = HotspotAddressRecovery(
-                sample = { hotspotCandidates(hotspotInfo, fallbackToSnapshot = false) },
-                cancelled = { isStaleWirelessRun(generation) },
-                pause = Thread::sleep,
-                log = { if (!isStaleWirelessRun(generation)) debugLog(it) },
-            )
-            val candidates = addressRecovery.awaitCandidates(hotspotCandidates(hotspotInfo), preferredFamily)
-            val hostAddress = HotspotAddressPolicy.select(candidates, preferredFamily)
-                ?: hotspotInfo.hostAddress
-                ?: throw IOException(
-                    "Wireless hotspot did not provide a usable host address",
-                )
-            synchronized(wirelessResourceLock) {
-                if (isStaleWirelessRun(generation)) return
-                wirelessPublishedAddress = hostAddress
-                wirelessAlternateAddress = HotspotAddressPolicy.alternateFamilyCandidate(candidates, hostAddress)
-                wirelessAddressRecovery = addressRecovery
-            }
-            if (
-                hostAddress is Inet6Address &&
-                (!hostAddress.isLinkLocalAddress || hostAddress.scopeId == 0)
-            ) {
-                throw IOException(
-                    "Wireless hotspot link-local IPv6 address is not scoped",
-                )
-            }
-            val hostAddressText = hostAddressText(hostAddress)
-            val deviceIdentifier = hotspotInfo.bssid
-                ?.takeUnless { it.equals(ADAPTER_ADDRESS_PLACEHOLDER, ignoreCase = true) }
-                ?: airPlayConfig.deviceId
-            debugLog(
-                "wireless hotspot backend=${hotspotInfo.backend.label} " +
-                    "iface=${hotspotInfo.interfaceName ?: "unknown"} " +
-                    "family=${if (hostAddress is Inet6Address) "IPv6" else "IPv4"} " +
-                    "preference=${preferredFamily ?: "default"} " +
-                    "alternate=${wirelessAlternateAddress != null} " +
-                    "identitySource=${if (deviceIdentifier == hotspotInfo.bssid) "interface" else "saved"} " +
-                    "host=$hostAddressText " +
-                    "band=${hotspotInfo.bandLabel} channel=${hotspotInfo.channel} " +
-                    "frequency=${hotspotInfo.frequencyMHz?.toString() ?: "unknown"}MHz",
-            )
-            var startedBonjour: CarPlayBonjour? = null
-            val receiveDiagnostics = WirelessReceiveDiagnostics(hotspotInfo.interfaceName)
-            val diagnostics = WirelessStartupDiagnostics(
-                sample = {
-                    "${WirelessInterfaceDiagnostics.snapshot(hotspotInfo.interfaceName)} " +
-                        "${startedHotspot?.connectionDiagnosticSnapshot() ?: "association=unknown"} " +
-                        (startedBonjour?.diagnosticSnapshot() ?: "bonjour=not_started") + "\n" +
-                        receiveDiagnostics.snapshot()
-                },
-                log = { message -> if (!isStaleWirelessRun(generation)) debugLog(message) },
-            )
-            wirelessDiagnostics = diagnostics
-            onStatus(
-                CarPlayStatus.HotspotReady(
-                    ssid = hotspotInfo.ssid,
-                    band = hotspotInfo.bandLabel,
-                    channel = hotspotInfo.channel,
-                    bssid = deviceIdentifier,
-                    address = hostAddressText,
-                    backend = hotspotInfo.backend.label,
-                ),
-            )
-            onStatus(CarPlayStatus.WaitingForPairedIphone)
-
-            val adapter = if (!pioneerVehicleWireless) {
-                currentBluetoothAdapter() ?: throw BluetoothRadioCheck.failure(BluetoothRadioCheck.NO_ADAPTER)
-            } else null
-            val device = adapter?.let {
-                val recovered = BydBluetoothSuspend.resumeAndWait(appContext, it)
-                if (it.state == BluetoothAdapter.STATE_TURNING_ON) {
-                    awaitBluetoothEnabled(it, timeoutMillis = 3_000L)
-                }
-                if (!it.isEnabled) throw IOException(BluetoothRadioCheck.RADIO_OFF)
-                if (!recovered) throw IOException("Bluetooth recovery did not complete before the handshake")
-                selectWirelessBluetoothDevice(it)
-            }
-            val hostBluetoothMac = serialPioneerBluetooth?.connection?.bluetoothAddress
-                ?: accessoryBluetoothMac(checkNotNull(adapter))
-            debugLog("wireless Bluetooth transport=local")
-            if (device != null) debugLog(
-                "wireless selected Bluetooth target name=${device.name ?: "unknown"} " +
-                    "address=${device.address} localBt=$hostBluetoothMac",
-            )
-            val wirelessAirPlayConfig = airPlayConfig.copy(
-                deviceId = deviceIdentifier,
-                btMac = hostBluetoothMac,
-                // Only adapted Pioneer firmware needs carnetserver's forwarded ports.
-                // Other phones/head units keep upstream's control port and ephemeral stream ports.
-                port = if(pioneerVehicleWireless) 0 else if (com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.enabled(appContext)) 8721 else airPlayConfig.port,
-                pinInboundPorts = !pioneerVehicleWireless && (airPlayConfig.pinInboundPorts ||
-                    com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.enabled(appContext)),
-            )
-
-            onStatus(CarPlayStatus.AttachingNetwork)
-            val service = awaitVpnService()
-                ?: throw IOException("Could not bind the CarPlay AirPlay service")
-            synchronized(wirelessResourceLock) {
-                if (isStaleWirelessRun(generation)) return
-                startedHotspot?.validateReady()
-                when (
-                    val result = service.attachWireless(
-                        bindAddress = hostAddress,
-                        config = wirelessAirPlayConfig,
-                        identity = identity,
-                        pairings = pairings,
-                        mfi = mfi,
-                        listener = wirelessSessionListener(generation, watchdog, modules),
-                        listenerIdentity = watchdog.listener,
-                        media = media,
-                        additionalBindAddresses = hotspotInfo.hostAddresses.filter { it != hostAddress },
-                    )
-                ) {
-                    CarPlayVpnService.AttachResult.Started -> Unit
-                    CarPlayVpnService.AttachResult.AlreadyStarted ->
-                        throw IOException("Wireless AirPlay transport is already attached")
-                    is CarPlayVpnService.AttachResult.Failed -> {
-                        debugLog("wireless AirPlay listener attach failed detail=${service.lastAttachFailure}")
-                        throw IOException(result.message)
-                    }
-                }
-            }
-            val listenerPort = service.boundPort() ?: wirelessAirPlayConfig.port
-            val advertisedAirPlayConfig = wirelessAirPlayConfig.copy(port = listenerPort)
-            debugLog(
-                "wireless AirPlay listener attached bind=$hostAddressText " +
-                    "port=$listenerPort" +
-                    (if (listenerPort != airPlayConfig.port) " (preferred ${airPlayConfig.port} in use)" else ""),
-            )
-            if (isStaleWirelessRun(generation)) {
-                return
-            }
-
-            val bonjourClient = CarPlayBonjour(
-                context = appContext,
-                config = advertisedAirPlayConfig,
-                identity = identity,
-                advertisedHost = hostAddress.hostAddress,
-                // Bind discovery and its connect probe to the same AP/address family as AirPlay.
-                // The car hotspot previously used system NSD, which could resolve another interface
-                // or IPv6 while the listener/probe was bound to the AP's IPv4 address.
-                useInterfaceMdns = true,
-                onEvent = { event -> debugLog("wireless bonjour: ${event.diagnosticSummary()}") },
-                additionalAddresses = hotspotInfo.hostAddresses.filter { it != hostAddress },
-                avoidIpv4ReverseLookup = pioneerVehicleWireless,
-            )
-            bonjourClient.timingLog = ::connectionDiagnostic
-            synchronized(wirelessResourceLock) {
-                if (isStaleWirelessRun(generation)) return
-                bonjour = bonjourClient
-                val validateStarted = System.nanoTime()
-                startedHotspot?.validateReady()
-                connectionDiagnostic("hotspot validateReady elapsedMs=${elapsedMillis(validateStarted)}")
-                val bonjourStarted = System.nanoTime()
-                bonjourClient.start()
-                connectionDiagnostic("bonjour start elapsedMs=${elapsedMillis(bonjourStarted)}")
-            }
-            startedBonjour = bonjourClient
-            if (pioneerVehicleWireless) wirelessEvidence(generation, "RECEIVER_READY")
-            diagnostics.start()
-            debugLog("wireless Bonjour services started mode=interface iface=${hotspotInfo.interfaceName ?: "unknown"}")
-            if (isStaleWirelessRun(generation)) {
-                return
-            }
 
             val preparedBluetooth = serialPioneerBluetooth
             val vehicleConnection = preparedBluetooth?.connection

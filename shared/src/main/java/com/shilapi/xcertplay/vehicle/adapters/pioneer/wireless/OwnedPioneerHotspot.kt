@@ -60,10 +60,15 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
     private var state: JSONObject?=null
     private var info: WirelessHotspotInfo?=null
     private var configuration: WifiConfiguration?=null
+    private var lastVerifiedRadio: Radio? = null
+    private var lastRadioVerifiedAtMs: Long = 0L
+    private val radioCacheWindowMillis = 1_000L
     private val wifi=context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     fun bindLog(logger: (String) -> Unit) { log=logger }
     fun retainable() = !closed && info!=null && state?.optBoolean("created")==true
     fun resume(timeoutMillis: Long): WirelessHotspotInfo = synchronized(operation) {
+        lastVerifiedRadio = null
+        lastRadioVerifiedAtMs = 0L
         startupDeadline=SystemClock.elapsedRealtime()+timeoutMillis.coerceIn(1,180000)
         try {
             validateReady()
@@ -194,6 +199,8 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             if (early) awaitEarlyInterface()
             val radio=radio()
             check(radio.frequency in 5000..5924 && radio.type==3) { "Vehicle 5GHz AP radio is not ready" }
+            lastVerifiedRadio = radio
+            lastRadioVerifiedAtMs = SystemClock.elapsedRealtime()
             val iface=checkNotNull(NetworkInterface.getByName("bcm1"))
             val mac=checkNotNull(iface.hardwareAddress).joinToString(":") { "%02X".format(it.toInt() and 255) }
             state!!.put("index",iface.index).put("mac",mac);save()
@@ -423,7 +430,21 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         val current=apConfiguration()
         check(current.SSID==configuration!!.SSID && current.preSharedKey==configuration!!.preSharedKey) { "Vehicle AP credentials changed" }
         val t4=SystemClock.elapsedRealtime()
-        val radio=radio()
+        val cachedRadio = lastVerifiedRadio
+        val radio = if (
+            cachedRadio != null &&
+            (t4 - lastRadioVerifiedAtMs) in 0..radioCacheWindowMillis &&
+            cachedRadio.index == iface.index &&
+            cachedRadio.type == 3 &&
+            cachedRadio.frequency == expected.frequencyMHz
+        ) {
+            cachedRadio
+        } else {
+            radio().also {
+                lastVerifiedRadio = it
+                lastRadioVerifiedAtMs = SystemClock.elapsedRealtime()
+            }
+        }
         check(radio.index==iface.index && radio.type==3 && radio.frequency==expected.frequencyMHz) { "Vehicle AP radio changed" }
         val t5=SystemClock.elapsedRealtime()
         log("hotspot validate parts current=${t1-t0} ap=${t2-t1} iface=${t3-t2} config=${t4-t3} radio=${t5-t4}")
@@ -443,6 +464,8 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
 
     override fun close() = closeWithMode(returnToSta = false)
     private fun cleanup(returnToSta: Boolean = false) {
+        lastVerifiedRadio = null
+        lastRadioVerifiedAtMs = 0L
         val saved=state ?: return
         try { release(saved,commands,returnToSta) } catch(failure: Throwable) {
             runCatching { File(context.filesDir,"pioneer-wireless-cleanup-error.txt").writeText(

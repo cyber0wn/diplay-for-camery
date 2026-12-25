@@ -34,39 +34,25 @@ object PioneerVehicleWireless {
         val bluetoothDeadline = android.os.SystemClock.elapsedRealtime() + PioneerBluetoothWait.TIMEOUT_MILLIS
         var selectedAddress: String?=null
         var firstRead=true
+        var initiallyConnected=false
         fun awaitOemConnection() {
             PioneerBluetoothWait.await(context,{
                 selectedAddress=snapshot.connectedAddress(target)
-                if(firstRead) { firstRead=false;runCatching { initialState(selectedAddress!=null) } }
+                if(firstRead) {
+                    firstRead=false
+                    initiallyConnected=selectedAddress!=null
+                    runCatching { initialState(initiallyConnected) }
+                }
                 selectedAddress!=null
             },cancelled::get,waiting,log,deadlineMillis=bluetoothDeadline)
         }
         awaitOemConnection()
-        // A journal is not permission to interfere with boot auto-connect. Restore
-        // only after ordinary HFP/A2DP is present; retain it on any recovery failure.
-        // VALIDATION BUILD: do not replay or validate any old rollback journal.
-        // if(!reconnect.recoverIfNeeded(snapshot) || !recovery.recoverIfNeeded(snapshot))
-        //     throw com.shilapi.xcertplay.network.WirelessStartupException(
-        //         com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_NOT_CONNECTED,
-        //         "蓝牙连接已变化，请连接后重试")
-        // connectProfile can change the connection state even during rollback.
-        awaitOemConnection()
         val adapter=PioneerAdapter().apply { initialize() }
         // Single readiness definition: Binder snapshot + vendor SDK must agree. Waits out the
         // HFP-first/A2DP-later transition instead of failing with "Bluetooth not connected".
-        val selected=PioneerBluetoothReadiness.await(
-            adapter,checkNotNull(selectedAddress),cancelled::get,log)
+        PioneerBluetoothReadiness.await(
+            adapter,checkNotNull(selectedAddress),cancelled::get,log,preConnected=initiallyConnected)
         PioneerBlueforceNative.verifyRuntime()
-        val baseline=PioneerCallbackRepair(context,cancelled,log).audit()
-        val active=baseline.ports.filter { it.connected || it.lowerStatus!=0 }
-        if(active.isNotEmpty()) {
-            check(active.size==1 && active.single().index==0 && active.single().connected &&
-                active.single().lowerStatus==0 && PioneerBlueforceNative.sameAddress(active.single().address,selected.address) &&
-                PioneerCallbackRepair.ownsPreviousPort(context,selected.address,active.single().uuid)) {
-                "Vehicle serial port is already in use by an unconfirmed owner"
-            }
-            // Actual disconnect is performed by prepareBaseline, after all ownership checks.
-        }
     }
     internal fun localBluetoothAddress(): String {
         check(supported()) { "Camry adaptation is disabled" }

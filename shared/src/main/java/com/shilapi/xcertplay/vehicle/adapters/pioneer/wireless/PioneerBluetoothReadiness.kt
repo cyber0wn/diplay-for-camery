@@ -19,7 +19,14 @@ internal object PioneerBluetoothReadiness {
     private const val POLL_MILLIS = 250L
     private const val PROFILE_STABLE_MILLIS = 1_500L
     private const val PREFER_BOTH_MILLIS = 3_000L
+    private const val PRECONNECTED_STABLE_MILLIS = 1_000L
     private const val RECENT_SETTLEMENT_MILLIS = 15_000L
+
+    internal fun stabilityTargetMillis(preConnected: Boolean, profiles: Int): Long = when {
+        preConnected -> PRECONNECTED_STABLE_MILLIS
+        profiles == 3 -> PROFILE_STABLE_MILLIS
+        else -> PREFER_BOTH_MILLIS
+    }
 
     private data class RecentSettlement(val address: String, val profiles: Int, val settledAtMs: Long)
     private val settlementLock = Any()
@@ -62,7 +69,8 @@ internal object PioneerBluetoothReadiness {
         log: (String) -> Unit,
         timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
         reuseRecentSettlement: Boolean = false,
-    ): PairedDevice = awaitStable(adapter, address, cancelled, log, timeoutMillis, reuseRecentSettlement).device
+        preConnected: Boolean = false,
+    ): PairedDevice = awaitStable(adapter, address, cancelled, log, timeoutMillis, reuseRecentSettlement, preConnected).device
 
     /**
      * Accept HFP-only, A2DP-only or both, but only after the connected profile
@@ -76,6 +84,7 @@ internal object PioneerBluetoothReadiness {
         log: (String) -> Unit,
         timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
         reuseRecentSettlement: Boolean = false,
+        preConnected: Boolean = false,
     ): ReadyDevice {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         val binder = PioneerBinder(log)
@@ -117,8 +126,10 @@ internal object PioneerBluetoothReadiness {
                     stableSince = now
                     log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
                 }
-                val stable = now - stableSince >= PROFILE_STABLE_MILLIS
-                if (stable && (profiles == 3 || now - firstQualifiedAt >= PREFER_BOTH_MILLIS)) {
+                val minStable = if (preConnected) PRECONNECTED_STABLE_MILLIS else PROFILE_STABLE_MILLIS
+                val preferBoth = if (preConnected) PRECONNECTED_STABLE_MILLIS else PREFER_BOTH_MILLIS
+                val stable = now - stableSince >= minStable
+                if (stable && (profiles == 3 || now - firstQualifiedAt >= preferBoth)) {
                     val kind = when (profiles and 0x03) {
                         1 -> ProfileKind.HFP_ONLY
                         2 -> ProfileKind.A2DP_ONLY
