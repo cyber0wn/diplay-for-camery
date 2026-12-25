@@ -61,4 +61,40 @@ class VehicleBluetoothHintTest {
         panel.bind(p)
         assertFalse(texts(panel).any { it.contains(enabling) || it.contains(waiting) })
     }
+
+    @Test fun hotspotAndBluetoothTimersRefreshConcurrently() {
+        var now = 1_000L
+        val p = ConnectionProgress("test", true, clock = { now }, channel = ConnectionChannel.PIONEER_WIRELESS)
+        p.completeWirelessStep(ConnectionStep.PREPARATION)
+        p.task(ConnectionTask.WIRELESS_NETWORK, ConnectionTaskState.RUNNING)
+        p.task(ConnectionTask.WIRELESS_LINK, ConnectionTaskState.RUNNING)
+        now = 3_500L
+        val panel = ConnectionProgressPanel(app).apply { bind(p) }
+        val hotspotTitle = app.getString(R.string.connect_progress_vehicle_hotspot)
+        val btTitle = app.getString(R.string.connect_progress_vehicle_bluetooth)
+        val initialTexts = texts(panel)
+        assertTrue(initialTexts.any { it == "● $hotspotTitle" })
+        assertTrue(initialTexts.any { it == "● $btTitle" })
+        assertEquals(2, initialTexts.count { it == app.getString(R.string.connect_progress_seconds, "2.5") })
+
+        now = 4_000L
+        p.task(ConnectionTask.WIRELESS_LINK, ConnectionTaskState.COMPLETE)
+        now = 6_500L
+        panel.bind(p)
+        val updatedTexts = texts(panel)
+        assertTrue(updatedTexts.any { it == "● $hotspotTitle" })
+        assertTrue(updatedTexts.any { it == "✓ $btTitle" })
+        assertTrue(updatedTexts.contains(app.getString(R.string.connect_progress_seconds, "3.0")))
+        assertTrue(updatedTexts.contains(app.getString(R.string.connect_progress_seconds, "5.5")))
+
+        p.task(ConnectionTask.WIRELESS_NETWORK, ConnectionTaskState.COMPLETE)
+        now = 9_000L
+        p.task(ConnectionTask.WIRELESS_NETWORK, ConnectionTaskState.COMPLETE)
+        panel.bind(p)
+        val frozenTexts = texts(panel)
+        assertTrue(frozenTexts.any { it == "✓ $hotspotTitle" })
+        assertTrue(frozenTexts.any { it == "✓ $btTitle" })
+        assertTrue(frozenTexts.contains(app.getString(R.string.connect_progress_seconds, "5.5")))
+        assertTrue(frozenTexts.contains(app.getString(R.string.connect_progress_seconds, "3.0")))
+    }
 }

@@ -100,6 +100,7 @@ class ConnectionProgress(
         if (outcome != ConnectionOutcome.CONNECTING && at > (ended ?: Long.MIN_VALUE)) return
         val timing = taskTimings[task] ?: return
         if (at < timing.eventAt || (at == timing.eventAt && timing.state == state)) return
+        if (timing.state == ConnectionTaskState.COMPLETE && state == ConnectionTaskState.COMPLETE && detail == timing.detail) return
         if (state in setOf(ConnectionTaskState.RUNNING, ConnectionTaskState.RETRYING) || startedAt < at) timing.observedStart = true
         timing.eventAt = at
         timing.state = state

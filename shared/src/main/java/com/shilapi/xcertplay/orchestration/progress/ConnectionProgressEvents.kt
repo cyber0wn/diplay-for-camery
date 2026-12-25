@@ -12,7 +12,6 @@ fun ConnectionProgress.status(status: CarPlayStatus) {
             }
             CarPlayStatus.ConnectingBluetooth -> task(ConnectionTask.WIRELESS_LINK,ConnectionTaskState.RUNNING)
             CarPlayStatus.WaitingVehicleBluetooth -> task(ConnectionTask.WIRELESS_LINK,ConnectionTaskState.RUNNING,"vehicle_bluetooth_wait")
-            CarPlayStatus.StartingHotspot -> task(ConnectionTask.WIRELESS_NETWORK,ConnectionTaskState.RUNNING)
             is CarPlayStatus.HotspotReady -> task(ConnectionTask.WIRELESS_NETWORK,ConnectionTaskState.COMPLETE)
             is CarPlayStatus.Failed, CarPlayStatus.ControlEnded -> stop(ConnectionOutcome.FAILED)
             else -> Unit

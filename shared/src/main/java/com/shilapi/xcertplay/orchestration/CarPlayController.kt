@@ -270,6 +270,12 @@ class CarPlayController(
                 else -> null
             }
             if(task!=null) progress?.task(task,com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.COMPLETE)
+            if(step == ConnectionStep.NETWORK) {
+                progress?.task(
+                    com.shilapi.xcertplay.orchestration.progress.ConnectionTask.WIRELESS_NETWORK,
+                    com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.COMPLETE,
+                )
+            }
             progress?.completeWirelessStep(step)
         }
     }
@@ -1716,10 +1722,18 @@ class CarPlayController(
                 }
                 if (!started) return
                 parallelBt = task
+                connectionProgress?.task(
+                    com.shilapi.xcertplay.orchestration.progress.ConnectionTask.WIRELESS_LINK,
+                    com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.RUNNING,
+                )
                 task.start()
             }
             val hotspotInfo = try {
                 if (pioneerVehicleWireless) {
+                    connectionProgress?.task(
+                        com.shilapi.xcertplay.orchestration.progress.ConnectionTask.WIRELESS_NETWORK,
+                        com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.RUNNING,
+                    )
                     val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
                     modules.ensure(
                         WirelessModule.AP,
@@ -2240,6 +2254,12 @@ class CarPlayController(
     }
 
     private fun awaitPioneerBluetooth(generation: Int, cancelled: AtomicBoolean) {
+        if (!isStaleWirelessRun(generation) && !cancelled.get()) {
+            connectionProgress?.task(
+                com.shilapi.xcertplay.orchestration.progress.ConnectionTask.WIRELESS_LINK,
+                com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.RUNNING,
+            )
+        }
         try {
             measureConnectionTask("oem_bluetooth_wait") {
                 com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.preflight(

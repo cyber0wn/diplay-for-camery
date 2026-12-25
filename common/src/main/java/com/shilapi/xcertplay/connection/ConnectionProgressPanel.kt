@@ -180,18 +180,40 @@ internal class ConnectionProgressPanel(context: Context) : LinearLayout(context)
         steps.forEachIndexed { index, step ->
             val current = state != null && state.current == step && state.outcome != ConnectionOutcome.COMPLETE
             val visited = state != null && step in state.visited
-            val finished = visited && !current
+            val parallelTask = if (displayedChannel == com.shilapi.xcertplay.orchestration.progress.ConnectionChannel.PIONEER_WIRELESS) {
+                val targetTask = when (step) {
+                    ConnectionStep.NETWORK -> ConnectionTask.WIRELESS_NETWORK
+                    ConnectionStep.DEVICE -> ConnectionTask.WIRELESS_LINK
+                    else -> null
+                }
+                targetTask?.let { target ->
+                    state?.tasks?.firstOrNull {
+                        it.task == target &&
+                            it.state != ConnectionTaskState.PENDING &&
+                            (it.observedStart || it.state == ConnectionTaskState.COMPLETE || it.elapsedMillis > 0L)
+                    }
+                }
+            } else null
+            val taskRunning = parallelTask?.state in setOf(ConnectionTaskState.RUNNING, ConnectionTaskState.RETRYING)
+            val taskComplete = parallelTask?.state == ConnectionTaskState.COMPLETE
+            val taskFailed = parallelTask?.state == ConnectionTaskState.FAILED
+            val active = (current && !taskComplete) ||
+                (taskRunning && state?.outcome in setOf(ConnectionOutcome.CONNECTING, ConnectionOutcome.RETRYING))
+            val failed = (current && state?.outcome == ConnectionOutcome.FAILED) ||
+                (taskFailed && state?.outcome == ConnectionOutcome.FAILED)
+            val finished = (taskComplete || (visited && !current)) && !active && !failed
             val color = when {
-                current && state?.outcome == ConnectionOutcome.FAILED -> palette.danger
-                current -> palette.accent
+                failed -> palette.danger
+                active -> palette.accent
                 finished -> palette.success
                 else -> palette.secondaryText
             }
-            val marker = when { current -> "●"; finished -> "✓"; else -> "○" }
+            val marker = if (failed || active) "●" else if (finished) "✓" else "○"
             val (label, time, hint) = cells[index]
             label.text = "$marker ${context.getString(title(step))}"
             label.setTextColor(color)
             time.text = when {
+                parallelTask != null -> context.getString(R.string.connect_progress_seconds, seconds(parallelTask.elapsedMillis))
                 visited -> context.getString(R.string.connect_progress_seconds, seconds(state!!.durations.getValue(step)))
                 state?.outcome == ConnectionOutcome.COMPLETE -> context.getString(R.string.connect_progress_skipped)
                 else -> context.getString(R.string.connect_progress_pending)
