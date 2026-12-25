@@ -62,6 +62,7 @@ internal class PioneerSerialConnection(
                 .onFailure { profileConflict("非目标手机 Apple 串口缓存清理失败：${it.cause ?: it}") }
         }
 
+        PioneerBluetoothReadiness.invalidateSettlement()
         for (change in changes) {
             val other = paired.first { it.handle == change.handle && it.address == change.address }
             val cleared = PioneerAppleSerialProfilePolicy.withoutAppleSerial(change.before)
@@ -87,15 +88,16 @@ internal class PioneerSerialConnection(
         return changes
     }
 
-    private fun ensureSelectedPhoneAppleSerial() {
+    private fun ensureSelectedPhoneAppleSerial(): Boolean {
         val current = binder.output(81, device.handle)
             ?: profileConflict("无法读取目标手机蓝牙配置")
-        if (PioneerAppleSerialProfilePolicy.hasAppleSerial(current)) return
+        if (PioneerAppleSerialProfilePolicy.hasAppleSerial(current)) return false
         check((binder.output(79, device.handle) ?: 0) and APPLE_SERIAL_PROFILE != 0) {
             "目标不支持 0x80 配置位"
         }
         val requested = PioneerAppleSerialProfilePolicy.withoutAppleSerial(current) or APPLE_SERIAL_PROFILE
         log("为所选 iPhone 启用 Apple 串口：原配置=$current 请求配置=$requested")
+        PioneerBluetoothReadiness.invalidateSettlement()
         owned = true
         check(adapter.connectProfiles(device, requested)) { "所选 iPhone 的 connectProfile 未受理" }
         Thread.sleep(2_000)
@@ -108,15 +110,17 @@ internal class PioneerSerialConnection(
             waitFor("配置阶段串口释放", 10_000) { idle() }
         }
         owned = false
+        return true
     }
 
-    private fun refreshStableDevice() {
+    private fun refreshStableDevice(reuseRecent: Boolean = false) {
         val ready = PioneerBluetoothReadiness.awaitStable(
             adapter,
             device.address,
             cancelled::get,
             log,
             timeoutMillis = 30_000L,
+            reuseRecentSettlement = reuseRecent,
         )
         device = ready.device
         log("目标手机连接稳定：kind=${ready.kind.name} profiles=${ready.profiles}")
@@ -139,11 +143,11 @@ internal class PioneerSerialConnection(
             check(paired.any { PioneerBlueforceNative.sameAddress(it.address, device.address) }) {
                 "目标配对已变化"
             }
-            clearForeignAppleSerialProfiles(paired)
+            val foreignChanges = clearForeignAppleSerialProfiles(paired)
             check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
-            refreshStableDevice()
-            ensureSelectedPhoneAppleSerial()
-            refreshStableDevice()
+            refreshStableDevice(reuseRecent = foreignChanges.isEmpty())
+            val selectedChanged = ensureSelectedPhoneAppleSerial()
+            refreshStableDevice(reuseRecent = !selectedChanged)
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
             check(idle()) { "连接前串口已被占用" }
             check(!cancelled.get()) { "测试已停止" }
@@ -160,8 +164,12 @@ internal class PioneerSerialConnection(
             // owner: release the Apple candidate, wait for idle, then let the selected phone
             // claim index0 again. No other phone's HFP/A2DP is disconnected here.
             val addressWaitEnd = SystemClock.elapsedRealtime() + 3_000
-            while (binder.query(134, 0) != listOf(0, 0) && SystemClock.elapsedRealtime() < addressWaitEnd) {
-                Thread.sleep(250)
+            while (PioneerBlueforceNative.address().isNullOrBlank() &&
+                binder.query(134, 0) != listOf(0, 0) &&
+                SystemClock.elapsedRealtime() < addressWaitEnd
+            ) {
+                if (cancelled.get()) error("测试已停止")
+                Thread.sleep(50)
             }
             var audited: PioneerCallbackRepair.Result? = runCatching { repair.audit() }.getOrNull()
             var port = audited?.ports?.firstOrNull { it.index == 0 }

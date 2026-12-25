@@ -98,7 +98,7 @@ object PioneerVehicleWireless {
             resolvedTarget!=null && PioneerBlueforceNative.sameAddress(it.address,resolvedTarget)
         }
         checkNotNull(device) { "Select an iPhone paired in the original vehicle Bluetooth settings" }
-        val verified=PioneerBluetoothReadiness.await(adapter,device.address,cancelled::get,log)
+        val verified=PioneerBluetoothReadiness.await(adapter,device.address,cancelled::get,log,reuseRecentSettlement=true)
         val connection=PioneerSerialConnection(context,adapter,cancelled,log,verified)
         val lease=Connection(connection,requireLocalAddress(adapter),verified.address,log)
         leases.claim(lease)

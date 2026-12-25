@@ -30,4 +30,18 @@ class PioneerBluetoothReadinessTest {
             assertFalse(PioneerBluetoothSnapshot.ready(false, profiles))
         }
     }
+
+    @Test fun recentSettlementReuseHonorsAddressProfilesWindowAndInvalidation() {
+        PioneerBluetoothReadiness.invalidateSettlement()
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 10_000L))
+        PioneerBluetoothReadiness.recordSettlement("aa:bb:cc:dd:ee:ff", 2, 10_000L)
+        assertTrue(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 20_000L))
+        assertTrue(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 25_000L))
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 25_001L))
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 3, 12_000L))
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("11:22:33:44:55:66", 2, 12_000L))
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 9_999L))
+        PioneerBluetoothReadiness.invalidateSettlement()
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 12_000L))
+    }
 }

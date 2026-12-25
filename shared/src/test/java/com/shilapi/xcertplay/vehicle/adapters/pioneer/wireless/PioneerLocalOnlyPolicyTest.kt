@@ -100,4 +100,46 @@ class PioneerLocalOnlyPolicyTest {
     @Test(expected=IllegalArgumentException::class) fun rejectsUnscopedOperation() {
         PioneerLocalOnlyPolicy.rules().first().command("-F",tag)
     }
+
+    @Test fun splitsFilterTablesExtractsChainsAndMatchesCarnetRules() {
+        val v4 = listOf(
+            "-P INPUT DROP",
+            "-P FORWARD DROP",
+            "-P OUTPUT ACCEPT",
+            "-N CARNET_IN",
+            "-N CARNET_OUT",
+            "-A INPUT -i bcm1 -p tcp -m tcp --dport 53 -m comment --comment $tag-local-4-dns-tcp -j REJECT --reject-with tcp-reset",
+            "-A CARNET_IN -i bcm1 -m comment --comment $tag-CARNET_IN -j ACCEPT",
+            "-A CARNET_IN -j DROP",
+            "-A CARNET_OUT -o bcm1 -m comment --comment \"$tag-CARNET_OUT\" -j ACCEPT",
+        ).joinToString("\n")
+        val v6 = listOf(
+            "-P INPUT DROP",
+            "-P FORWARD DROP",
+            "-P OUTPUT ACCEPT",
+            "-N CARNET_IN",
+            "-A CARNET_IN -i bcm1 -m comment --comment other-CARNET_IN -j ACCEPT",
+        ).joinToString("\n")
+        val raw = "__DIPLAY_FILTER_TABLE_0__\n$v4\n__DIPLAY_FILTER_TABLE_1__\n$v6\n[exit=0]"
+        val bins = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+        val tables = PioneerLocalOnlyPolicy.splitFilterTables(raw, bins)
+        assertTrue(PioneerLocalOnlyPolicy.carnetRulePresent(tables.getValue(bins[0]), "CARNET_IN", "bcm1", tag))
+        assertTrue(PioneerLocalOnlyPolicy.carnetRulePresent(tables.getValue(bins[0]), "CARNET_OUT", "bcm1", tag))
+        assertFalse(PioneerLocalOnlyPolicy.carnetRulePresent(tables.getValue(bins[1]), "CARNET_IN", "bcm1", tag))
+        val inputChain = PioneerLocalOnlyPolicy.extractChain(tables.getValue(bins[0]), "INPUT")
+        assertTrue(inputChain.endsWith("[exit=0]"))
+        assertTrue(inputChain.contains("4-dns-tcp"))
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.extractChain(tables.getValue(bins[1]), "CARNET_OUT")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.splitFilterTables(raw.replace("[exit=0]", "[OUTPUT_TRUNCATED]\n[exit=0]"), bins)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.splitFilterTables(raw.replace("-P OUTPUT ACCEPT", ""), bins)
+        }
+        val restoreLine = PioneerLocalOnlyPolicy.rules().first().restoreInsertLine(tag)
+        assertTrue(restoreLine.startsWith("-I FORWARD 1 -i bcm1 "))
+        assertTrue(restoreLine.contains("$tag-local-4-from"))
+    }
 }

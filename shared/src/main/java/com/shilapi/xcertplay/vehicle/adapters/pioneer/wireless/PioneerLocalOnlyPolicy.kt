@@ -13,6 +13,54 @@ internal object PioneerLocalOnlyPolicy {
             val position = if(operation=="-I") " 1" else ""
             return "$binary -w -t filter $operation $chain$position $match -m comment --comment $tag-local-$id -j $target"
         }
+
+        fun restoreInsertLine(tag: String): String {
+            command("-I", tag)
+            return "-I $chain 1 $match -m comment --comment $tag-local-$id -j $target"
+        }
+    }
+
+    fun splitFilterTables(reply: String, binaries: List<String>): Map<String, String> {
+        check(reply.endsWith("[exit=0]") && !reply.contains("[OUTPUT_TRUNCATED]")) { "AP filter table snapshot failed" }
+        val body = reply.removeSuffix("[exit=0]")
+        return binaries.mapIndexed { index, binary ->
+            val marker = "__DIPLAY_FILTER_TABLE_${index}__\n"
+            val begin = body.indexOf(marker)
+            check(begin >= 0 && body.indexOf(marker, begin + marker.length) < 0) { "AP filter table identity missing" }
+            val end = if (index + 1 < binaries.size) body.indexOf("__DIPLAY_FILTER_TABLE_${index + 1}__\n", begin + marker.length) else body.length
+            check(end >= begin + marker.length) { "AP filter table snapshot incomplete" }
+            val section = body.substring(begin + marker.length, end).trim()
+            val lines = section.lineSequence()
+            check(
+                lines.any { it.startsWith("-P INPUT ") } &&
+                    lines.any { it.startsWith("-P FORWARD ") } &&
+                    lines.any { it.startsWith("-P OUTPUT ") }
+            ) { "AP filter table policy lines missing" }
+            binary to (section + "\n[exit=0]")
+        }.toMap()
+    }
+
+    fun extractChain(tableListing: String, chain: String): String {
+        check(tableListing.endsWith("[exit=0]") && !tableListing.contains("[OUTPUT_TRUNCATED]")) {
+            "AP filter table listing failed"
+        }
+        val lines = tableListing.removeSuffix("[exit=0]").lineSequence().filter { line ->
+            line.startsWith("-P $chain ") || line == "-N $chain" || line.startsWith("-N $chain ") || line.startsWith("-A $chain ")
+        }.toList()
+        check(lines.isNotEmpty()) { "AP filter chain missing: $chain" }
+        return lines.joinToString("\n") + "\n[exit=0]"
+    }
+
+    fun carnetRulePresent(tableListing: String, chain: String, iface: String, tag: String): Boolean {
+        val listing = extractChain(tableListing, chain)
+        val direction = if (chain == "CARNET_IN") " -i $iface " else " -o $iface "
+        val comment = Regex("--comment \"?" + Regex.escape("$tag-$chain") + "\"?(?:\\s|$)")
+        return listing.lineSequence().any { line ->
+            line.startsWith("-A $chain ") &&
+                line.contains(direction) &&
+                comment.containsMatchIn(line) &&
+                line.contains(" -j ACCEPT")
+        }
     }
 
     fun taggedRulePresent(listing: String, rule: Rule, tag: String): Boolean {

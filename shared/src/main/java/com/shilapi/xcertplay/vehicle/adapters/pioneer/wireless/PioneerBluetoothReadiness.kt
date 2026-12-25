@@ -19,6 +19,28 @@ internal object PioneerBluetoothReadiness {
     private const val POLL_MILLIS = 250L
     private const val PROFILE_STABLE_MILLIS = 1_500L
     private const val PREFER_BOTH_MILLIS = 3_000L
+    private const val RECENT_SETTLEMENT_MILLIS = 15_000L
+
+    private data class RecentSettlement(val address: String, val profiles: Int, val settledAtMs: Long)
+    private val settlementLock = Any()
+    private var recentSettlement: RecentSettlement? = null
+
+    fun invalidateSettlement() {
+        synchronized(settlementLock) { recentSettlement = null }
+    }
+
+    internal fun recordSettlement(address: String, profiles: Int, settledAtMs: Long) {
+        synchronized(settlementLock) {
+            recentSettlement = RecentSettlement(address, profiles, settledAtMs)
+        }
+    }
+
+    internal fun canReuseSettlement(address: String, profiles: Int, nowMs: Long): Boolean {
+        val saved = synchronized(settlementLock) { recentSettlement } ?: return false
+        return PioneerBlueforceNative.sameAddress(saved.address, address) &&
+            saved.profiles == profiles &&
+            (nowMs - saved.settledAtMs) in 0..RECENT_SETTLEMENT_MILLIS
+    }
 
     enum class ProfileKind { HFP_ONLY, A2DP_ONLY, BOTH }
 
@@ -39,7 +61,8 @@ internal object PioneerBluetoothReadiness {
         cancelled: () -> Boolean,
         log: (String) -> Unit,
         timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
-    ): PairedDevice = awaitStable(adapter, address, cancelled, log, timeoutMillis).device
+        reuseRecentSettlement: Boolean = false,
+    ): PairedDevice = awaitStable(adapter, address, cancelled, log, timeoutMillis, reuseRecentSettlement).device
 
     /**
      * Accept HFP-only, A2DP-only or both, but only after the connected profile
@@ -52,6 +75,7 @@ internal object PioneerBluetoothReadiness {
         cancelled: () -> Boolean,
         log: (String) -> Unit,
         timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
+        reuseRecentSettlement: Boolean = false,
     ): ReadyDevice {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         val binder = PioneerBinder(log)
@@ -77,6 +101,16 @@ internal object PioneerBluetoothReadiness {
                 stableMask = -1
                 stableSince = 0L
             } else {
+                if (reuseRecentSettlement && canReuseSettlement(address, profiles, now)) {
+                    val kind = when (profiles and 0x03) {
+                        1 -> ProfileKind.HFP_ONLY
+                        2 -> ProfileKind.A2DP_ONLY
+                        else -> ProfileKind.BOTH
+                    }
+                    recordSettlement(address, profiles, now)
+                    log("Vehicle Bluetooth profile reused=${kind.name} profiles=$profiles")
+                    return ReadyDevice(device!!, profiles, kind)
+                }
                 if (firstQualifiedAt == 0L) firstQualifiedAt = now
                 if (profiles != stableMask) {
                     stableMask = profiles
@@ -90,6 +124,7 @@ internal object PioneerBluetoothReadiness {
                         2 -> ProfileKind.A2DP_ONLY
                         else -> ProfileKind.BOTH
                     }
+                    recordSettlement(address, profiles, now)
                     log("Vehicle Bluetooth profile ready=${kind.name} profiles=$profiles stableMs=${now - stableSince}")
                     return ReadyDevice(device!!, profiles, kind)
                 }

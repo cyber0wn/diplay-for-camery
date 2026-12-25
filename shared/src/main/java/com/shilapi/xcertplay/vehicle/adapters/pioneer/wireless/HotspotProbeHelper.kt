@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  */
 object HotspotProbeHelper {
     private const val MAX_LINES = 6000
-    private const val MAX_OUTPUT = 30_000
+    private const val MAX_OUTPUT = 64_000
     private var ruleTag = ""
     private var leaseToken = ""
     @Volatile private var cancellation: File? = null
@@ -193,8 +193,7 @@ object HotspotProbeHelper {
                     firewall(log)
                 }
                 HotspotProbeAction.RESUME_LOCAL_ONLY -> {
-                    firewall(log)
-                    localOnly(log,refresh=true)
+                    resumeLocalOnly(log)
                 }
                 HotspotProbeAction.START, HotspotProbeAction.START_AP_ONLY -> {
                     prepareLocalTraffic(log)
@@ -897,21 +896,139 @@ object HotspotProbeHelper {
         }
     }
 
+    private fun carnetRestoreLine(chain: String, iface: String): String {
+        val direction = if (chain == "CARNET_IN") "-i" else "-o"
+        return "-I $chain 1 $direction $iface -m comment --comment $ruleTag-$chain -j ACCEPT"
+    }
+
+    private fun carnetInsertCommand(binary: String, chain: String, iface: String): String {
+        val direction = if (chain == "CARNET_IN") "-i" else "-o"
+        return "$binary -w -t filter -I $chain 1 $direction $iface -m comment --comment $ruleTag-$chain -j ACCEPT"
+    }
+
+    private fun filterTableSnapshot(): Map<String, String> {
+        val binaries = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+        val command = binaries.mapIndexed { index, binary ->
+            "printf '\\n__DIPLAY_FILTER_TABLE_${index}__\\n'; $binary -w -t filter -S || exit 1"
+        }.joinToString("\n")
+        return PioneerLocalOnlyPolicy.splitFilterTables(sh(command), binaries)
+    }
+
+    private fun localSnapshotFromTables(tables: Map<String, String>): Map<Pair<String, String>, String> {
+        val keys = PioneerLocalOnlyPolicy.rules().map { it.binary to it.chain }.distinct()
+        return keys.associateWith { (binary, chain) ->
+            PioneerLocalOnlyPolicy.extractChain(tables.getValue(binary), chain)
+        }
+    }
+
+    private fun applyFilterInsertBatch(byBinary: Map<String, Pair<List<String>, List<String>>>) {
+        val blocks = byBinary.mapNotNull { (binary, pair) ->
+            val (restoreLines, fallbackCommands) = pair
+            if (restoreLines.isEmpty()) return@mapNotNull null
+            val restoreBin = when (binary) {
+                "/system/bin/iptables" -> "/system/bin/iptables-restore"
+                "/system/bin/ip6tables" -> "/system/bin/ip6tables-restore"
+                else -> error("unsupported filter binary: $binary")
+            }
+            val body = restoreLines.joinToString("\n")
+            val fallback = fallbackCommands.joinToString(" && ")
+            "( [ -x $restoreBin ] && $restoreBin --noflush <<'__DIPLAY_IPT_EOF__'\n*filter\n$body\nCOMMIT\n__DIPLAY_IPT_EOF__\n) || ( $fallback )"
+        }
+        if (blocks.isEmpty()) return
+        val script = "set -e\n" + blocks.joinToString("\n")
+        check(sh(script).endsWith("[exit=0]")) { "AP local-only rule batch failed; recovery record retained" }
+    }
+
+    private fun resumeLocalOnly(log: (String) -> Unit) {
+        checkCancelled()
+        val iface = requireApInterface(log)
+        log("AP interface=$iface")
+        ensureApRoute(iface, log)
+        val binaries = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+        val carnetChains = listOf("CARNET_IN", "CARNET_OUT")
+        timed("firewall_rule_batch", log) {
+            val beforeTables = filterTableSnapshot()
+            val beforeLocal = localSnapshotFromTables(beforeTables)
+            val reuse = PioneerLocalOnlyPolicy.initialRulesAtFront(beforeLocal, ruleTag)
+            val rules = PioneerLocalOnlyPolicy.rules().map { if (!reuse) it.copy(id = it.id + "-ready") else it }
+            if (reuse) log("localOnly=initial_rules_reused precedence=verified")
+            val restoreByBinary = linkedMapOf<String, MutableList<String>>()
+            val fallbackByBinary = linkedMapOf<String, MutableList<String>>()
+            for (binary in binaries) {
+                val table = beforeTables.getValue(binary)
+                for (chain in carnetChains) {
+                    if (!PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                        restoreByBinary.getOrPut(binary) { mutableListOf() }.add(carnetRestoreLine(chain, iface))
+                        fallbackByBinary.getOrPut(binary) { mutableListOf() }.add(carnetInsertCommand(binary, chain, iface))
+                    }
+                }
+            }
+            for (rule in rules) {
+                if (!tagged(rule, beforeLocal)) {
+                    restoreByBinary.getOrPut(rule.binary) { mutableListOf() }.add(rule.restoreInsertLine(ruleTag))
+                    fallbackByBinary.getOrPut(rule.binary) { mutableListOf() }.add(rule.command("-I", ruleTag))
+                }
+            }
+            val anyMissing = restoreByBinary.values.any { it.isNotEmpty() }
+            if (anyMissing) {
+                applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
+                    restoreLines to fallbackByBinary.getValue(binary)
+                })
+            }
+            checkCancelled()
+            val afterTables = if (anyMissing) filterTableSnapshot() else beforeTables
+            for (binary in binaries) {
+                val table = afterTables.getValue(binary)
+                for (chain in carnetChains) {
+                    check(PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                        "AP CARNET rule verification failed: $binary $chain"
+                    }
+                }
+            }
+            val afterLocal = localSnapshotFromTables(afterTables)
+            check(rules.all { tagged(it, afterLocal) }) {
+                "AP local-only rule verification failed; recovery record retained"
+            }
+        }
+        log("AP CARNET firewall verified families=IPv4,IPv6 interface=$iface")
+        log("localOnly=initial_rules_retained cleanup=lease_release")
+        log("localOnly=ENFORCED scope=bcm1 forwarding=REJECT dnsProxy=REJECT ipv6RA=DROP dhcp=OEM phoneCellular=UNVERIFIED")
+    }
+
     private fun allowLocalTraffic(iface: String, log: (String) -> Unit) {
         checkCancelled()
         check(iface == "bcm1") { "unsupported AP interface" }
-        // Interface-name matches do not need an existing interface or IP address. Install
-        // before SoftAP starts so saved-network clients can immediately exchange DHCP.
-        val checks=listOf("/system/bin/iptables", "/system/bin/ip6tables").flatMap { binary ->
-            listOf("CARNET_IN", "CARNET_OUT").map { chain ->
-                val direction=if(chain=="CARNET_IN") "-i" else "-o"
-                "$binary -w -t filter -C $chain $direction $iface " +
-                    "-m comment --comment $ruleTag-$chain -j ACCEPT"
+        val binaries = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+        val carnetChains = listOf("CARNET_IN", "CARNET_OUT")
+        // Batch filter snapshot + restore; verify every rule even when an insertion appeared successful.
+        timed("firewall_rule_batch", log) {
+            val beforeTables = filterTableSnapshot()
+            val restoreByBinary = linkedMapOf<String, MutableList<String>>()
+            val fallbackByBinary = linkedMapOf<String, MutableList<String>>()
+            for (binary in binaries) {
+                val table = beforeTables.getValue(binary)
+                for (chain in carnetChains) {
+                    if (!PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                        restoreByBinary.getOrPut(binary) { mutableListOf() }.add(carnetRestoreLine(chain, iface))
+                        fallbackByBinary.getOrPut(binary) { mutableListOf() }.add(carnetInsertCommand(binary, chain, iface))
+                    }
+                }
             }
-        }
-        // Batch process launches; verify every rule even when an insertion appeared successful.
-        timed("firewall_rule_batch",log) {
-            localBatch(checks.map { check -> "($check || ${check.replace(" -C "," -I ")})" }+checks)
+            val anyMissing = restoreByBinary.values.any { it.isNotEmpty() }
+            if (anyMissing) {
+                applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
+                    restoreLines to fallbackByBinary.getValue(binary)
+                })
+            }
+            val afterTables = if (anyMissing) filterTableSnapshot() else beforeTables
+            for (binary in binaries) {
+                val table = afterTables.getValue(binary)
+                for (chain in carnetChains) {
+                    check(PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                        "AP CARNET rule verification failed: $binary $chain"
+                    }
+                }
+            }
         }
         log("AP CARNET firewall verified families=IPv4,IPv6 interface=$iface")
     }
@@ -936,12 +1053,21 @@ object HotspotProbeHelper {
 
     private fun localOnly(log: (String) -> Unit, refresh: Boolean) {
         checkCancelled()
-        val before=localRuleSnapshot()
+        val beforeTables = filterTableSnapshot()
+        val before = localSnapshotFromTables(beforeTables)
         val reuse=refresh && PioneerLocalOnlyPolicy.initialRulesAtFront(before,ruleTag)
         val rules=PioneerLocalOnlyPolicy.rules().map { if(refresh && !reuse) it.copy(id=it.id+"-ready") else it }
         if(reuse) log("localOnly=initial_rules_reused precedence=verified")
-        val add=rules.filter { !tagged(it,before) }.map { it.command("-I",ruleTag) }
-        localBatch(add+rules.map { it.command("-C",ruleTag) })
+        val missing = rules.filter { !tagged(it, before) }
+        if (missing.isNotEmpty()) {
+            val byBinary = missing.groupBy { it.binary }.mapValues { (_, list) ->
+                list.map { it.restoreInsertLine(ruleTag) } to list.map { it.command("-I", ruleTag) }
+            }
+            applyFilterInsertBatch(byBinary)
+            checkCancelled()
+            val after = localSnapshotFromTables(filterTableSnapshot())
+            check(rules.all { tagged(it, after) }) { "AP local-only rule verification failed; recovery record retained" }
+        }
         checkCancelled()
         // Both sets enforce the same restrictions. Keep the initial set until STOP_OWNED /
         // RELEASE, which already remove both tags. No extra root process, stale cleanup
