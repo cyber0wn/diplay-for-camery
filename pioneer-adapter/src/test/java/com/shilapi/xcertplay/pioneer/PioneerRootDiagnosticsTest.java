@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.pioneer;
 
 import java.io.*;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -115,5 +116,50 @@ public class PioneerRootDiagnosticsTest {
         ByteArrayOutputStream frame = new ByteArrayOutputStream();
         PioneerRootIpc.write(frame, result, PioneerRootIpc.MAX_RESPONSE_BYTES);
         assertTrue(frame.size() < PioneerRootIpc.MAX_RESPONSE_BYTES);
+    }
+
+    @Test public void namesIncludeBootPopupDiagnostics() {
+        java.util.List<String> names = Arrays.asList(PioneerRootDiagnostics.names());
+        assertTrue(names.contains("boot_events"));
+        assertTrue(names.contains("boot_popup_log"));
+        assertTrue(names.contains("activity_recents"));
+    }
+
+    @Test public void bootEventFilterKeepsActivityAndBootEventsOnly() {
+        String text = "12-25 19:50:01.000  200  200 I boot_progress_system_run: 1234\n" +
+            "12-25 19:50:05.000  500  500 I am_proc_start: [0,1196,1000,jp.pioneer.ceam.home]\n" +
+            "12-25 19:50:06.000  500  500 I battery_level: [100,4200,250]\n" +
+            "12-25 19:50:07.000  500  500 I am_create_activity: [0,1,2,jp.pioneer.ceam.home/.screens.screen.MM_07_02_09]\n" +
+            "12-25 19:50:07.100  500  500 I dvm_lock_sample: [system_server,1,main,50]\n" +
+            "12-25 19:50:07.200  500  500 I am_focused_activity: [0,jp.pioneer.ceam.home/.screens.screen.MM_07_02_09,startedActivity]\n";
+        String filtered = PioneerRootDiagnostics.bootEventLines(text);
+        assertTrue(filtered.contains("boot_progress_system_run"));
+        assertTrue(filtered.contains("am_proc_start"));
+        assertTrue(filtered.contains("am_create_activity"));
+        assertTrue(filtered.contains("am_focused_activity"));
+        assertFalse(filtered.contains("battery_level"));
+        assertFalse(filtered.contains("dvm_lock_sample"));
+    }
+
+    @Test public void bootPopupRedactionMasksDeviceIdentifiersWhileKeepingActivityTrace() {
+        String text = "12-25 19:50:07.000  500  510 I ActivityManager: START u0 {cmp=jp.pioneer.ceam.home/.screens.screen.MM_07_02_09} from uid 1000\n" +
+            "12-25 19:50:08.000 1196 1250 E OnlineDataProvider: king card status = 2\n" +
+            "12-25 19:50:08.100 1196 1250 D OnlineDataProvider: https://connect.ctms5g.com/step/1?deviceType=TOYOTA&iccid=89860123456789012345&imei=123456789012345\n" +
+            "12-25 19:50:08.200 1196 1250 D OnlineDataProvider: {\"imei\":\"987654321098765\",\"imsi\":\"460011234567890\"}\n" +
+            "12-25 19:50:08.300 1196 1250 D HomeModel: ICCID：89860000111122223333 vin: LVG12345678901234\n";
+        String redacted = PioneerRootDiagnostics.redactBootPopupLines(text);
+        assertTrue(redacted.contains("ActivityManager: START u0 {cmp=jp.pioneer.ceam.home/.screens.screen.MM_07_02_09} from uid 1000"));
+        assertTrue(redacted.contains("OnlineDataProvider: king card status = 2"));
+        assertTrue(redacted.contains("iccid=<redacted>&imei=<redacted>"));
+        assertTrue(redacted.contains("\"imei\":\"<redacted>\""));
+        assertTrue(redacted.contains("\"imsi\":\"<redacted>\""));
+        assertTrue(redacted.contains("ICCID：<redacted>"));
+        assertTrue(redacted.contains("vin: <redacted>"));
+        assertFalse(redacted.contains("89860123456789012345"));
+        assertFalse(redacted.contains("123456789012345"));
+        assertFalse(redacted.contains("987654321098765"));
+        assertFalse(redacted.contains("460011234567890"));
+        assertFalse(redacted.contains("89860000111122223333"));
+        assertFalse(redacted.contains("LVG12345678901234"));
     }
 }

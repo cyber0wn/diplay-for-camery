@@ -12,6 +12,9 @@ public final class PioneerRootDiagnostics {
     // Even fully JSON-escaped output must fit the common IPC response frame.
     private static final int OUTPUT_LIMIT = 512 * 1024;
     private static final Pattern USB_KERNEL_LINE = Pattern.compile("(?i)(\\busb\\b|usbfs|[xoeu]hci|ci_hdrc|dwc[23]?|\\botg\\b)");
+    private static final Pattern BOOT_EVENT_LINE = Pattern.compile("(?i)(am_create_activity|am_on_resume_called|am_resume_activity|am_focused_activity|am_restart_activity|am_new_intent|am_finish_activity|am_task_to_front|am_proc_start|am_on_paused_called|wm_task_moved|boot_progress)");
+    private static final Pattern BOOT_POPUP_ID_JSON = Pattern.compile("(?i)(\"(?:iccid|imei|imsi|vin)\"\\s*:\\s*\")[^\"]*(\")");
+    private static final Pattern BOOT_POPUP_ID_KV = Pattern.compile("(?i)(\\b(?:iccid|imei|imsi|vin)\\b\\s*[=:：]\\s*)([^\\s,&;\"'}]+)");
     private static final Map<String, String[]> COMMANDS = new LinkedHashMap<>();
     static {
         COMMANDS.put("identity", new String[]{"id"});
@@ -25,6 +28,33 @@ public final class PioneerRootDiagnostics {
         COMMANDS.put("services", new String[]{"service", "list"});
         COMMANDS.put("processes", new String[]{"ps"});
         COMMANDS.put("wifi_link", new String[]{"iw", "dev"});
+        COMMANDS.put("boot_events", new String[]{"logcat", "-b", "events", "-d", "-t", "2000", "-v", "threadtime"});
+        COMMANDS.put("boot_popup_log", new String[]{
+            "logcat", "-b", "main", "-b", "system", "-d", "-t", "4000", "-v", "threadtime",
+            "*:S",
+            "ActivityManager:I",
+            "WindowManager:I",
+            "HomeApp:D",
+            "HomeModel:D",
+            "HomeService:D",
+            "home:D",
+            "homehome:D",
+            "homeCOM:D",
+            "MActivityBase:D",
+            "KingCardSDKManager:V",
+            "AAR_KingCardManager:V",
+            "OnlineDataProvider:V",
+            "KingCardUtils:V",
+            "HippyUpdateManager:V",
+            "CarModeService:D",
+            "CarModeManager:D",
+            "ThirdPartyService:D",
+            "SysView:D",
+            "sysview:D",
+            "ConnectivityService:I",
+            "TelephonyRegistry:I"
+        });
+        COMMANDS.put("activity_recents", new String[]{"dumpsys", "activity", "recents"});
     }
     private static final Lane lane = new Lane();
     public static String[] names() {
@@ -39,6 +69,17 @@ public final class PioneerRootDiagnostics {
                     !lower.contains("serial number") && !lower.contains("serial=")) result.append(line).append('\n');
         }
         return result.toString();
+    }
+    static String bootEventLines(String text) {
+        StringBuilder result = new StringBuilder();
+        for (String line : text.split("\\r?\\n")) {
+            if (BOOT_EVENT_LINE.matcher(line).find()) result.append(line).append('\n');
+        }
+        return result.toString();
+    }
+    static String redactBootPopupLines(String text) {
+        String redacted = BOOT_POPUP_ID_JSON.matcher(text).replaceAll("$1<redacted>$2");
+        return BOOT_POPUP_ID_KV.matcher(redacted).replaceAll("$1<redacted>");
     }
     static JSONObject run(String name, Callable<Boolean> current) throws Exception {
         if ("hud_firmware".equals(name)) {
@@ -92,6 +133,8 @@ public final class PioneerRootDiagnostics {
                 synchronized (bytes) { text = bytes.toString("UTF-8"); }
                 // Keep command errors intact; a denied dmesg must not look like an empty USB history.
                 if ("kernel_usb".equals(name) && exit != null && exit == 0) text = kernelUsbLines(text);
+                if ("boot_events".equals(name) && exit != null && exit == 0) text = bootEventLines(text);
+                if ("boot_popup_log".equals(name) && exit != null && exit == 0) text = redactBootPopupLines(text);
                 String status = exit == null ? "timeout" : readFailed.get() ? "unavailable" :
                     truncated.get() || reader.isAlive() ? "truncated" : exit != 0 ? "command_failed" : text.isEmpty() ? "empty" : "success";
                 return new JSONObject().put("name", name).put("status", status).put("text", text);
