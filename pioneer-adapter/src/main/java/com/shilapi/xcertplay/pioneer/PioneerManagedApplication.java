@@ -7,7 +7,8 @@ public enum PioneerManagedApplication {
     AMAP("amap", "com.autonavi.amapauto"),
     TENCENT_MAP("tencent_map", "com.tencent.wecarnavi"),
     TENCENT_SPEECH("tencent_speech", "com.tencent.wecarspeech"),
-    EOM("eom", "jp.pioneer.ceam.eom");
+    EOM("eom", "jp.pioneer.ceam.eom"),
+    THIRD_PARTY_SERVICE("third_party_service", "jp.pioneer.ceam.thirdpartyservice");
 
     public final String id, packageName;
     PioneerManagedApplication(String id, String packageName) { this.id = id; this.packageName = packageName; }

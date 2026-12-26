@@ -10,6 +10,8 @@
     <string name="settings_camry_apps_tencent_speech_description">停止车机腾讯语音运行，可能影响原车语音唤醒和语音控制。</string>
     <string name="settings_camry_apps_eom">禁用电子用户手册</string>
     <string name="settings_camry_apps_eom_description">车机内置的电子用户手册会在开机时预加载界面、拖慢启动，因此默认禁用。禁用后手册及语音手册功能不可用。</string>
+    <string name="settings_camry_apps_third_party_service">禁用开机 4G 检测与腾讯车联服务</string>
+    <string name="settings_camry_apps_third_party_service_description">停止原车第三方车联服务（thirdpartyservice），可阻止开机自动检测 4G 流量、弹出“请激活4G流量”提示及拉起 KingCard 激活页。禁用后原车丰云行账号登录及微信发位置给原车地图不可用，不影响桌面、蓝牙、倒车影像、方向盘按键和 CarPlay。</string>
     <string name="settings_camry_apps_enabled">已启用</string>
     <string name="settings_camry_apps_disabled">已禁用</string>
     <string name="settings_camry_apps_not_installed">未安装</string>
