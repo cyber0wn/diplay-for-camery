@@ -28,6 +28,11 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
         onTiming = observer
         delegate?.bindTiming(observer)
     }
+    @Volatile private var onSsidConfirmed: (String) -> Unit = {}
+    @Synchronized fun bindSsidConfirmed(observer: (String) -> Unit) {
+        onSsidConfirmed = observer
+        delegate?.bindSsidConfirmed(observer)
+    }
     private var onPreparation: (String) -> Unit = {}
     @Synchronized fun bindPreparation(observer: (String) -> Unit) {
         onPreparation=observer;delegate?.bindPreparation(observer)
@@ -53,10 +58,10 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
             throw failure
         }
         retained.bindLog(log);retained.bindCancellation { isCancelled() }
-        retained.bindTiming(onTiming);retained.bindPreparation(onPreparation)
+        retained.bindTiming(onTiming);retained.bindSsidConfirmed(onSsidConfirmed);retained.bindPreparation(onPreparation)
         delegate=retained;reused=true
     }
-    private fun current(): OwnedPioneerHotspot = delegate ?: OwnedPioneerHotspot(app,{ isCancelled() },log,reconcileBootHotspot).also { it.bindTiming(onTiming);it.bindPreparation(onPreparation);delegate=it }
+    private fun current(): OwnedPioneerHotspot = delegate ?: OwnedPioneerHotspot(app,{ isCancelled() },log,reconcileBootHotspot).also { it.bindTiming(onTiming);it.bindSsidConfirmed(onSsidConfirmed);it.bindPreparation(onPreparation);delegate=it }
     @Synchronized override fun start(timeoutMillis: Long): WirelessHotspotInfo {
         check(!closed && !isCancelled()) { "Vehicle hotspot cancelled" }
         check(!started) { "Vehicle hotspot already started" }
@@ -97,6 +102,7 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
         delegate=null
         owned.bindCancellation { false }
         owned.bindTiming { _, _, _ -> }
+        owned.bindSsidConfirmed {}
         owned.bindPreparation {}
         if (retainForAutomaticRetry && owned.retainable() && PioneerVehicleWireless.supported()) {
             owned.bindLog { android.util.Log.i("PioneerHotspot",it) }

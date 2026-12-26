@@ -1739,6 +1739,12 @@ class CarPlayController(
                 }
                 runCatching { task.close() }
             }
+            val onSsidConfirmed: (String) -> Unit = { ssid ->
+                if (ssid.isNotBlank() && resolvedApSsid.compareAndSet(null, ssid)) {
+                    debugLog("wireless AP SSID confirmed early; releasing parallel Bluetooth auth")
+                    apSsidReady.countDown()
+                }
+            }
             val hotspotInfo = try {
                 if (pioneerVehicleWireless) {
                     connectionProgress?.task(
@@ -1751,7 +1757,7 @@ class CarPlayController(
                         maxAttempts = 2,
                         reset = ::resetWirelessApModule,
                         shouldRetry = { it.isRetryableWirelessFailure() },
-                    ) { startWirelessHotspot(generation, retryDeadline) }
+                    ) { startWirelessHotspotWithCallbacks(generation, retryDeadline, onSsidConfirmed) }
                 } else {
                     startWirelessHotspot(generation)
                 }
@@ -1974,7 +1980,16 @@ class CarPlayController(
                         synchronized(wirelessResourceLock) {
                             if (pioneerBluetoothPreparation === prepared) pioneerBluetoothPreparation = null
                         }
-                        bootstrap
+                        if (bootstrap.ssid != hotspotInfo.ssid) {
+                            rebuildPioneerBluetoothBootstrap(
+                                generation,
+                                hotspotInfo.ssid,
+                                previous = bootstrap,
+                                cancelled = pioneerWirelessCancelled,
+                            )
+                        } else {
+                            bootstrap
+                        }
                     } else {
                         awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
                         rebuildPioneerBluetoothBootstrap(
@@ -3518,6 +3533,12 @@ class CarPlayController(
     private fun startWirelessHotspot(
         generation: Int,
         retryDeadlineElapsedRealtime: Long? = null,
+    ): WirelessHotspotInfo = startWirelessHotspotWithCallbacks(generation, retryDeadlineElapsedRealtime) {}
+
+    private fun startWirelessHotspotWithCallbacks(
+        generation: Int,
+        retryDeadlineElapsedRealtime: Long? = null,
+        onSsidConfirmed: (String) -> Unit,
     ): WirelessHotspotInfo {
         if (retryDeadlineElapsedRealtime != null &&
             SystemClock.elapsedRealtime() >= retryDeadlineElapsedRealtime) {
@@ -3570,6 +3591,7 @@ class CarPlayController(
                     config.reconcileCamryBootHotspot)).also {
                     it.bindCancellation { isStaleWirelessRun(generation) || cancelled.get() }
                     it.bindTiming(hotspotTimingObserver())
+                    it.bindSsidConfirmed(onSsidConfirmed)
                     it.bindPreparation { detail ->
                         if(!isStaleWirelessRun(generation) && !cancelled.get())
                             connectionProgress?.task(com.shilapi.xcertplay.orchestration.progress.ConnectionTask.WIRELESS_NETWORK,

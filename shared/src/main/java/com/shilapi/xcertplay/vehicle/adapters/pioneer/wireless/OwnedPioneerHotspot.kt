@@ -46,6 +46,8 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
     private var log: (String) -> Unit, private val reconcileBootHotspot: Boolean = false) : WirelessHotspotManager {
     @Volatile private var onTiming: (String, Long, String) -> Unit = { _, _, _ -> }
     fun bindTiming(observer: (String, Long, String) -> Unit) { onTiming = observer }
+    @Volatile private var onSsidConfirmed: (String) -> Unit = {}
+    fun bindSsidConfirmed(observer: (String) -> Unit) { onSsidConfirmed = observer }
     private var onPreparation: (String) -> Unit = {}
     fun bindPreparation(observer: (String) -> Unit) { onPreparation=observer }
     private val token=UUID.randomUUID().toString().replace("-","")
@@ -62,7 +64,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
     private var configuration: WifiConfiguration?=null
     private var lastVerifiedRadio: Radio? = null
     private var lastRadioVerifiedAtMs: Long = 0L
-    private val radioCacheWindowMillis = 1_000L
+    private val radioCacheWindowMillis = 2_500L
     private val wifi=context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     fun bindLog(logger: (String) -> Unit) { log=logger }
     fun retainable() = !closed && info!=null && state?.optBoolean("created")==true
@@ -72,6 +74,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         startupDeadline=SystemClock.elapsedRealtime()+timeoutMillis.coerceIn(1,180000)
         try {
             validateReady()
+            info?.ssid?.let { ssid -> runCatching { onSsidConfirmed(ssid) } }
             commands.run(if(state?.optBoolean("localOnly")==true) HotspotProbeAction.RESUME_LOCAL_ONLY else HotspotProbeAction.FIREWALL)
             validateReady()
             checkNotNull(info)
@@ -131,6 +134,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             // configures WPA-PSK + proto WPA2 + CCMP. Verify the running supplicant instead.
             log("Vehicle AP saved keyManagement=${config.allowedKeyManagement}; validating live AP security")
             configuration=config
+            runCatching { onSsidConfirmed(config.SSID) }
             var bootBandManaged = false
             if (initial == 13) {
                 awaitEarlyInterface()
@@ -197,16 +201,34 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             commands.cancelPrewarm() // A borrowed AP never authorizes the prepared request.
             checkCurrent()
             if (early) awaitEarlyInterface()
-            val radio=radio()
-            check(radio.frequency in 5000..5924 && radio.type==3) { "Vehicle 5GHz AP radio is not ready" }
-            lastVerifiedRadio = radio
-            lastRadioVerifiedAtMs = SystemClock.elapsedRealtime()
             val iface=checkNotNull(NetworkInterface.getByName("bcm1"))
             val mac=checkNotNull(iface.hardwareAddress).joinToString(":") { "%02X".format(it.toInt() and 255) }
             state!!.put("index",iface.index).put("mac",mac);save()
-            if ((early || initial == 13) && state!!.optBoolean("localOnly"))
-                commands.run(HotspotProbeAction.RESUME_LOCAL_ONLY)
-            else if (early || initial == 13) commands.run(HotspotProbeAction.FIREWALL)
+            val radio: Radio = if (early || initial == 13) {
+                var radioResult: Radio? = null
+                var radioFailure: Throwable? = null
+                val radioThread = Thread({
+                    try { radioResult = radio() } catch (failure: Throwable) { radioFailure = failure }
+                }, "pioneer-hotspot-radio-audit").apply { isDaemon = true; start() }
+                try {
+                    if (state!!.optBoolean("localOnly"))
+                        commands.run(HotspotProbeAction.RESUME_LOCAL_ONLY)
+                    else commands.run(HotspotProbeAction.FIREWALL)
+                } finally {
+                    var interrupted = Thread.interrupted()
+                    while (radioThread.isAlive) {
+                        try { radioThread.join() } catch (_: InterruptedException) { interrupted = true }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
+                }
+                radioFailure?.let { throw it }
+                checkNotNull(radioResult) { "Vehicle AP radio audit did not return" }
+            } else {
+                radio()
+            }
+            check(radio.frequency in 5000..5924 && radio.type==3) { "Vehicle 5GHz AP radio is not ready" }
+            lastVerifiedRadio = radio
+            lastRadioVerifiedAtMs = SystemClock.elapsedRealtime()
             checkCurrent()
             val current=apConfiguration()
             check(current.SSID==config.SSID && current.preSharedKey==config.preSharedKey) { "Vehicle hotspot configuration changed" }

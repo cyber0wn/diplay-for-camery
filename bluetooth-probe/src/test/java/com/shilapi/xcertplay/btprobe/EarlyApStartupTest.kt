@@ -22,6 +22,7 @@ class EarlyApStartupTest {
         var afterStart: (() -> Unit)? = { ap = 13 }
         var tick: () -> Unit = {}
         var callback: ((Int) -> Unit)? = null
+        var onStartInvokedCount = 0
         override fun hasPending() = pending
         override fun markPending() { pending = true; events += "pending"; journalEffect() }
         override fun clear() { pending = false; events += "clear" }
@@ -36,6 +37,7 @@ class EarlyApStartupTest {
             } },
             start = { cb -> events += "start"; assertTrue(pending); callback = cb; afterStart?.invoke() },
             phase = { events += it; phaseEffect(it) }, timeoutMs = 100,
+            onStartInvoked = { onStartInvokedCount++; events += "on_start_invoked" },
         ).run(direct)
     }
 
@@ -193,5 +195,20 @@ class EarlyApStartupTest {
         val failure = assertThrows(EarlyApStartup.Failed::class.java) { f.run(true) }
         assertTrue(failure.message!!.contains("EARLY_AP_DEFERRED_STA_ACTIVE"))
         assertTrue("cleanup" in f.events); assertFalse(f.pending); assertFalse("start" in f.events)
+    }
+    @Test fun onStartInvokedRunsOnlyOnceAfterColdStartReturns() {
+        val cold = Fixture(); cold.run(true)
+        assertEquals(1, cold.onStartInvokedCount)
+        assertTrue(cold.events.indexOf("start_returned") < cold.events.indexOf("on_start_invoked"))
+
+        val warm = Fixture(); warm.ap = 13; warm.run(true)
+        assertEquals(0, warm.onStartInvokedCount)
+
+        val enabling = Fixture(); enabling.ap = 12; enabling.tick = { enabling.ap = 13 }; enabling.run(true)
+        assertEquals(0, enabling.onStartInvokedCount)
+
+        val disabled = Fixture(); disabled.enabled = false
+        assertThrows(EarlyApStartup.Failed::class.java) { disabled.run(true) }
+        assertEquals(0, disabled.onStartInvokedCount)
     }
 }

@@ -142,4 +142,41 @@ class PioneerLocalOnlyPolicyTest {
         assertTrue(restoreLine.startsWith("-I FORWARD 1 -i bcm1 "))
         assertTrue(restoreLine.contains("$tag-local-4-from"))
     }
+
+    @Test fun splitsCombinedAddressRouteAndFilterSnapshot() {
+        val bins = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+        val v4 = "-P INPUT DROP\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n-N CARNET_IN\n-A CARNET_IN -i bcm1 -m comment --comment $tag-CARNET_IN -j ACCEPT"
+        val v6 = "-P INPUT DROP\n-P FORWARD DROP\n-P OUTPUT ACCEPT"
+        val raw = listOf(
+            "",
+            "__DIPLAY_AP_ADDR__",
+            "12: bcm1: <BROADCAST,MULTICAST,UP>",
+            "    inet 192.168.43.1/24 brd 192.168.43.255 scope global bcm1",
+            "__DIPLAY_AP_ROUTE__",
+            "192.168.43.0/24 dev bcm1  proto static  scope link",
+            "__DIPLAY_FILTER_TABLE_0__",
+            v4,
+            "__DIPLAY_FILTER_TABLE_1__",
+            v6,
+            "[exit=0]",
+        ).joinToString("\n")
+        val parsed = PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(raw, bins)
+        assertTrue(parsed.addressOutput.contains("192.168.43.1/24"))
+        assertTrue(parsed.routeOutput.contains("192.168.43.0/24 dev bcm1"))
+        assertTrue(PioneerLocalOnlyPolicy.carnetRulePresent(parsed.filterTables.getValue(bins[0]), "CARNET_IN", "bcm1", tag))
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(raw.replace("__DIPLAY_AP_ROUTE__\n", ""), bins)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(
+                raw.replace("__DIPLAY_AP_ROUTE__\n", "__DIPLAY_AP_ADDR__\n__DIPLAY_AP_ROUTE__\n"), bins,
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(raw.replace("[exit=0]", "[OUTPUT_TRUNCATED]\n[exit=0]"), bins)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(raw.replace("[exit=0]", "[exit=1]"), bins)
+        }
+    }
 }

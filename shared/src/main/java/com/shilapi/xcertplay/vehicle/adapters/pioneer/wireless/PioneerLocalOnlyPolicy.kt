@@ -20,6 +20,45 @@ internal object PioneerLocalOnlyPolicy {
         }
     }
 
+    data class AddressRouteAndFilterSnapshot(
+        val addressOutput: String,
+        val routeOutput: String,
+        val filterTables: Map<String, String>,
+    )
+
+    fun splitAddressRouteAndFilterTables(reply: String, binaries: List<String>): AddressRouteAndFilterSnapshot {
+        check(reply.endsWith("[exit=0]") && !reply.contains("[OUTPUT_TRUNCATED]")) {
+            "AP address/route/filter snapshot failed"
+        }
+        val body = reply.removeSuffix("[exit=0]")
+        val addrMarker = "__DIPLAY_AP_ADDR__\n"
+        val routeMarker = "__DIPLAY_AP_ROUTE__\n"
+        val firstFilterMarker = "__DIPLAY_FILTER_TABLE_0__\n"
+        val addrStart = body.indexOf(addrMarker)
+        val routeStart = body.indexOf(routeMarker)
+        val filterStart = body.indexOf(firstFilterMarker)
+        check(addrStart >= 0 && body.indexOf(addrMarker, addrStart + addrMarker.length) < 0) {
+            "AP address marker missing or duplicated"
+        }
+        check(routeStart >= 0 && body.indexOf(routeMarker, routeStart + routeMarker.length) < 0) {
+            "AP route marker missing or duplicated"
+        }
+        check(filterStart >= 0 && body.indexOf(firstFilterMarker, filterStart + firstFilterMarker.length) < 0) {
+            "AP filter table marker missing or duplicated"
+        }
+        check(addrStart < routeStart && routeStart < filterStart) {
+            "AP address/route/filter markers out of order"
+        }
+        val addressOutput = body.substring(addrStart + addrMarker.length, routeStart).trim()
+        val routeOutput = body.substring(routeStart + routeMarker.length, filterStart).trim()
+        val filterSection = body.substring(filterStart) + "[exit=0]"
+        return AddressRouteAndFilterSnapshot(
+            addressOutput = addressOutput,
+            routeOutput = routeOutput,
+            filterTables = splitFilterTables(filterSection, binaries),
+        )
+    }
+
     fun splitFilterTables(reply: String, binaries: List<String>): Map<String, String> {
         check(reply.endsWith("[exit=0]") && !reply.contains("[OUTPUT_TRUNCATED]")) { "AP filter table snapshot failed" }
         val body = reply.removeSuffix("[exit=0]")

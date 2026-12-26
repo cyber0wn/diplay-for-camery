@@ -80,7 +80,7 @@ object HotspotProbeHelper {
         val helperEntered = android.os.SystemClock.elapsedRealtime()
         val lines = mutableListOf<String>()
         val log: (String) -> Unit = { message ->
-            if (lines.size < MAX_LINES) lines += message
+            synchronized(lines) { if (lines.size < MAX_LINES) lines += message }
         }
         val output = args.getOrNull(2)?.let(::File)
         var operationChannel: java.nio.channels.FileChannel? = null
@@ -212,7 +212,7 @@ object HotspotProbeHelper {
                 HotspotProbeAction.RELEASE -> removeFirewall(log)
             }
             log("localOnly=timing phase=helper_total elapsedMs=${android.os.SystemClock.elapsedRealtime()-helperEntered}")
-            write(output, lines, "OK")
+            write(output, synchronized(lines) { lines.toList() }, "OK")
         } catch (failure: Throwable) {
             if(deferred && !prewarmCompleted) log("localOnly=prewarm_failed_without_execution")
             val interrupted=runCatching {
@@ -228,7 +228,7 @@ object HotspotProbeHelper {
             log("localOnly=failure cause=${failure.javaClass.simpleName}:${failure.message} at=${failure.stackTrace.take(4).joinToString(" <- ")}")
             if(interrupted)log("ERROR AP_START_INTERRUPTED: owned hotspot lost while station Wi-Fi resumed; original=${failure.javaClass.simpleName}:${failure.message}")
             else log("ERROR ${failure.javaClass.simpleName}: ${failure.message}")
-            if (output != null) runCatching { write(output, lines, "ERROR") }
+            if (output != null) runCatching { write(output, synchronized(lines) { lines.toList() }, "ERROR") }
         } finally {
             // Preserve bounded diagnostic evidence even when IPC returns a confirmed
             // failure and retires its scratch file. This is never a command channel.
@@ -236,7 +236,7 @@ object HotspotProbeHelper {
                 val trace = File(output.parentFile, "probe-early-ap-last.txt")
                 val temp = File(output.parentFile, "probe-early-ap-last.txt.tmp")
                 val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
-                val text = ("TRACE_BOOT bootId=$boot\n" + lines.joinToString("\n") + "\n").take(60_000)
+                val text = ("TRACE_BOOT bootId=$boot\n" + synchronized(lines) { lines.joinToString("\n") } + "\n").take(60_000)
                 temp.writeText(text)
                 Os.chmod(temp.path, 384)
                 Os.chown(temp.path, Os.stat(output.parentFile!!.path).st_uid, -1)
@@ -524,39 +524,58 @@ object HotspotProbeHelper {
             it.name == "startTethering" && it.parameterTypes.contentEquals(arrayOf(
                 Integer.TYPE, ResultReceiver::class.java, java.lang.Boolean.TYPE, String::class.java))
         } ?: error("Verified IConnectivityManager.startTethering overload missing")
-        EarlyApStartup(
-            journal = journal,
-            sample = {
-                val sta = manager.javaClass.getMethod("getWifiEnabledState").invoke(manager) as Int
-                EarlyApStartup.Sample(apState(manager), sta)
-            },
-            mode = ::readOemWifiMode,
-            clock = { android.os.SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) },
-            checkCurrent = ::checkCancelled,
-            startAllowed = { com.shilapi.xcertplay.pioneer.PioneerRootHotspotService.earlyStartAllowed() },
-            gate = { earlyGate(output, gatePath, owner, ::receipt) },
-            start = { notify ->
-                val productLease = File(output.parentFile, "pioneer-wireless-hotspot.json")
-                if (productLease.isFile) {
-                    // The production caller must persist ownership before invoking the
-                    // framework. The standalone probe has no production lease.
-                    verifyCreation(output, leaseToken, requestStart = true)
-                    val directory = Os.open(output.parentFile!!.path, android.system.OsConstants.O_RDONLY, 0)
-                    try { Os.fsync(directory) } finally { Os.close(directory) }
+        var preinstallThread: Thread? = null
+        try {
+            EarlyApStartup(
+                journal = journal,
+                sample = {
+                    val sta = manager.javaClass.getMethod("getWifiEnabledState").invoke(manager) as Int
+                    EarlyApStartup.Sample(apState(manager), sta)
+                },
+                mode = ::readOemWifiMode,
+                clock = { android.os.SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) },
+                checkCurrent = ::checkCancelled,
+                startAllowed = { com.shilapi.xcertplay.pioneer.PioneerRootHotspotService.earlyStartAllowed() },
+                gate = { earlyGate(output, gatePath, owner, ::receipt) },
+                start = { notify ->
+                    val productLease = File(output.parentFile, "pioneer-wireless-hotspot.json")
+                    if (productLease.isFile) {
+                        // The production caller must persist ownership before invoking the
+                        // framework. The standalone probe has no production lease.
+                        verifyCreation(output, leaseToken, requestStart = true)
+                        val directory = Os.open(output.parentFile!!.path, android.system.OsConstants.O_RDONLY, 0)
+                        try { Os.fsync(directory) } finally { Os.close(directory) }
+                    }
+                    val receiver = object : ResultReceiver(null) {
+                        override fun onReceiveResult(resultCode: Int, resultData: android.os.Bundle?) { notify(resultCode) }
+                    }
+                    if (method.parameterTypes.size == 3) method.invoke(connectivity, 0, receiver, false)
+                    else method.invoke(connectivity, 0, receiver, false, packageName)
+                },
+                phase = { phase ->
+                    val name = phase.substringBefore(' ')
+                    val extra = phase.substringAfter(' ', "")
+                    log("localOnly=EARLY_AP phase=$name monoMs=${android.os.SystemClock.elapsedRealtime()} bootId=$boot" +
+                        if (extra.isEmpty()) "" else " $extra")
+                },
+                onStartInvoked = {
+                    if (productLeaseLocalOnly(output)) {
+                        preinstallThread = Thread(
+                            { preinstallEarlyLocalOnly(log) },
+                            "early-ap-firewall-preinstall",
+                        ).apply { isDaemon = true; start() }
+                    }
+                },
+            ).run(direct)
+        } finally {
+            preinstallThread?.let { thread ->
+                var interrupted = Thread.interrupted()
+                while (thread.isAlive) {
+                    try { thread.join() } catch (_: InterruptedException) { interrupted = true }
                 }
-                val receiver = object : ResultReceiver(null) {
-                    override fun onReceiveResult(resultCode: Int, resultData: android.os.Bundle?) { notify(resultCode) }
-                }
-                if (method.parameterTypes.size == 3) method.invoke(connectivity, 0, receiver, false)
-                else method.invoke(connectivity, 0, receiver, false, packageName)
-            },
-            phase = { phase ->
-                val name = phase.substringBefore(' ')
-                val extra = phase.substringAfter(' ', "")
-                log("localOnly=EARLY_AP phase=$name monoMs=${android.os.SystemClock.elapsedRealtime()} bootId=$boot" +
-                    if (extra.isEmpty()) "" else " $extra")
-            },
-        ).run(direct)
+                if (interrupted) Thread.currentThread().interrupt()
+            }
+        }
     }
 
     /** Lifecycle owned by the same lane as START and the boot journal, including cancellation. */
@@ -850,10 +869,21 @@ object HotspotProbeHelper {
             val separator = "\n__DIPLAY_AP_ADDRESS_ROUTE_SPLIT__\n"
             val output = checkedOutput(sh("ip -4 addr show dev $iface && " +
                 "printf '\\n__DIPLAY_AP_ADDRESS_ROUTE_SPLIT__\\n' && ip -4 route show table local_network"))
-            val sections = output.split(separator)
-            check(sections.size == 2) { "AP address/route separator missing or duplicated" }
-            addressOutput = sections[0]
-            routeOutput = sections[1]
+        val sections = output.split(separator)
+        check(sections.size == 2) { "AP address/route separator missing or duplicated" }
+        addressOutput = sections[0]
+        routeOutput = sections[1]
+        }
+        verifyOrRepairApRoute(iface, addressOutput, routeOutput, log)
+    }
+
+    private fun verifyOrRepairApRoute(iface: String, addressOutput: String, routeOutput: String, log: (String) -> Unit) {
+        check(iface == "bcm1") { "unsupported AP interface" }
+        fun checkedOutput(output: String): String {
+            check(output.endsWith("\n[exit=0]") && !output.contains("[OUTPUT_TRUNCATED]")) {
+                "AP route command failed or output truncated"
+            }
+            return output.removeSuffix("\n[exit=0]")
         }
         val address = Regex("inet ([0-9.]+)/([0-9]+)").find(addressOutput)
             ?: error("AP缺少IPv4地址")
@@ -921,7 +951,54 @@ object HotspotProbeHelper {
         }
     }
 
-    private fun applyFilterInsertBatch(byBinary: Map<String, Pair<List<String>, List<String>>>) {
+    private fun productLeaseLocalOnly(output: File): Boolean {
+        val productLease = File(output.parentFile, "pioneer-wireless-hotspot.json")
+        if (!productLease.isFile) return false
+        return runCatching {
+            val saved = org.json.JSONObject(productLease.readText())
+            saved.optString("token") == leaseToken && saved.optBoolean("localOnly")
+        }.getOrDefault(false)
+    }
+
+    private fun preinstallEarlyLocalOnly(log: (String) -> Unit) {
+        val started = android.os.SystemClock.elapsedRealtime()
+        try {
+            checkCancelled()
+            val iface = "bcm1"
+            val binaries = listOf("/system/bin/iptables", "/system/bin/ip6tables")
+            val carnetChains = listOf("CARNET_IN", "CARNET_OUT")
+            val beforeTables = filterTableSnapshot()
+            val beforeLocal = localSnapshotFromTables(beforeTables)
+            val rules = PioneerLocalOnlyPolicy.rules()
+            val restoreByBinary = linkedMapOf<String, MutableList<String>>()
+            val fallbackByBinary = linkedMapOf<String, MutableList<String>>()
+            for (binary in binaries) {
+                val table = beforeTables.getValue(binary)
+                for (chain in carnetChains) {
+                    if (!PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                        restoreByBinary.getOrPut(binary) { mutableListOf() }.add(carnetRestoreLine(chain, iface))
+                        fallbackByBinary.getOrPut(binary) { mutableListOf() }.add(carnetInsertCommand(binary, chain, iface))
+                    }
+                }
+            }
+            for (rule in rules) {
+                if (!tagged(rule, beforeLocal)) {
+                    restoreByBinary.getOrPut(rule.binary) { mutableListOf() }.add(rule.restoreInsertLine(ruleTag))
+                    fallbackByBinary.getOrPut(rule.binary) { mutableListOf() }.add(rule.command("-I", ruleTag))
+                }
+            }
+            if (restoreByBinary.values.any { it.isNotEmpty() }) {
+                applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
+                    restoreLines to fallbackByBinary.getValue(binary)
+                }, log)
+            }
+            log("localOnly=timing phase=early_firewall_preinstall elapsedMs=${android.os.SystemClock.elapsedRealtime()-started}")
+        } catch (failure: Throwable) {
+            log("localOnly=early_firewall_preinstall status=deferred cause=${failure.javaClass.simpleName}")
+        }
+    }
+
+    private fun applyFilterInsertBatch(byBinary: Map<String, Pair<List<String>, List<String>>>, log: (String) -> Unit) {
         val blocks = byBinary.mapNotNull { (binary, pair) ->
             val (restoreLines, fallbackCommands) = pair
             if (restoreLines.isEmpty()) return@mapNotNull null
@@ -932,22 +1009,38 @@ object HotspotProbeHelper {
             }
             val body = restoreLines.joinToString("\n")
             val fallback = fallbackCommands.joinToString(" && ")
-            "( [ -x $restoreBin ] && $restoreBin --noflush <<'__DIPLAY_IPT_EOF__'\n*filter\n$body\nCOMMIT\n__DIPLAY_IPT_EOF__\n) || ( $fallback )"
+            "( [ -x $restoreBin ] && $restoreBin --noflush <<'__DIPLAY_IPT_EOF__' && echo \"__DIPLAY_IPT_MODE=$binary:restore__\"\n*filter\n$body\nCOMMIT\n__DIPLAY_IPT_EOF__\n) || ( ( $fallback ) && echo \"__DIPLAY_IPT_MODE=$binary:fallback__\" )"
         }
         if (blocks.isEmpty()) return
         val script = "set -e\n" + blocks.joinToString("\n")
-        check(sh(script).endsWith("[exit=0]")) { "AP local-only rule batch failed; recovery record retained" }
+        val out = sh(script)
+        out.lineSequence().filter { it.startsWith("__DIPLAY_IPT_MODE=") }.forEach { line ->
+            log("localOnly=firewall_apply ${line.removePrefix("__DIPLAY_IPT_MODE=").removeSuffix("__")}")
+        }
+        check(out.endsWith("[exit=0]")) { "AP local-only rule batch failed; recovery record retained" }
     }
 
     private fun resumeLocalOnly(log: (String) -> Unit) {
         checkCancelled()
         val iface = requireApInterface(log)
         log("AP interface=$iface")
-        ensureApRoute(iface, log)
         val binaries = listOf("/system/bin/iptables", "/system/bin/ip6tables")
         val carnetChains = listOf("CARNET_IN", "CARNET_OUT")
+        lateinit var snapshot: PioneerLocalOnlyPolicy.AddressRouteAndFilterSnapshot
+        timed("firewall_route_and_snapshot", log) {
+            val combinedCommand = buildString {
+                append("printf '\\n__DIPLAY_AP_ADDR__\\n'; ip -4 addr show dev ").append(iface).append(" || exit 1\n")
+                append("printf '\\n__DIPLAY_AP_ROUTE__\\n'; ip -4 route show table local_network || exit 1\n")
+                binaries.forEachIndexed { index, binary ->
+                    append("printf '\\n__DIPLAY_FILTER_TABLE_").append(index).append("__\\n'; ")
+                    append(binary).append(" -w -t filter -S || exit 1\n")
+                }
+            }
+            snapshot = PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(sh(combinedCommand), binaries)
+        }
+        verifyOrRepairApRoute(iface, snapshot.addressOutput, snapshot.routeOutput, log)
         timed("firewall_rule_batch", log) {
-            val beforeTables = filterTableSnapshot()
+            val beforeTables = snapshot.filterTables
             val beforeLocal = localSnapshotFromTables(beforeTables)
             val reuse = PioneerLocalOnlyPolicy.initialRulesAtFront(beforeLocal, ruleTag)
             val rules = PioneerLocalOnlyPolicy.rules().map { if (!reuse) it.copy(id = it.id + "-ready") else it }
@@ -973,7 +1066,7 @@ object HotspotProbeHelper {
             if (anyMissing) {
                 applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
                     restoreLines to fallbackByBinary.getValue(binary)
-                })
+                }, log)
             }
             checkCancelled()
             val afterTables = if (anyMissing) filterTableSnapshot() else beforeTables
@@ -1018,7 +1111,7 @@ object HotspotProbeHelper {
             if (anyMissing) {
                 applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
                     restoreLines to fallbackByBinary.getValue(binary)
-                })
+                }, log)
             }
             val afterTables = if (anyMissing) filterTableSnapshot() else beforeTables
             for (binary in binaries) {
@@ -1063,7 +1156,7 @@ object HotspotProbeHelper {
             val byBinary = missing.groupBy { it.binary }.mapValues { (_, list) ->
                 list.map { it.restoreInsertLine(ruleTag) } to list.map { it.command("-I", ruleTag) }
             }
-            applyFilterInsertBatch(byBinary)
+            applyFilterInsertBatch(byBinary, log)
             checkCancelled()
             val after = localSnapshotFromTables(filterTableSnapshot())
             check(rules.all { tagged(it, after) }) { "AP local-only rule verification failed; recovery record retained" }

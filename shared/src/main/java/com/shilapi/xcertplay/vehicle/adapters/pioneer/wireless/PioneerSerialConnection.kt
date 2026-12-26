@@ -146,10 +146,12 @@ internal class PioneerSerialConnection(
             val foreignChanges = clearForeignAppleSerialProfiles(paired)
             if (foreignChanges.isNotEmpty()) {
                 check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
+                refreshStableDevice(reuseRecent = false)
             }
-            refreshStableDevice(reuseRecent = foreignChanges.isEmpty())
             val selectedChanged = ensureSelectedPhoneAppleSerial()
-            refreshStableDevice(reuseRecent = !selectedChanged)
+            if (selectedChanged) {
+                refreshStableDevice(reuseRecent = false)
+            }
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
             if (foreignChanges.isNotEmpty() || selectedChanged) {
                 check(idle()) { "连接前串口已被占用" }
@@ -278,7 +280,7 @@ internal class PioneerSerialConnection(
             check(cleanup || !cancelled.get()) { "Pioneer connection cancelled" }
             if(ready())return
             check(SystemClock.elapsedRealtime()<end) { "$description timed out" }
-            Thread.sleep(250)
+            Thread.sleep(100)
         }
     }
 

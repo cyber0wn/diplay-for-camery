@@ -15,6 +15,7 @@ class EarlyApStartup(
     private val phase: (String) -> Unit,
     private val timeoutMs: Long = 60_000,
     private val startAllowed: () -> Boolean = { true },
+    private val onStartInvoked: () -> Unit = {},
 ) {
     data class Sample(val ap: Int, val sta: Int)
     interface Journal {
@@ -106,6 +107,7 @@ class EarlyApStartup(
                                     invoked = true // Binder can throw after accepting the request.
                                     start { code -> callback.compareAndSet(Int.MIN_VALUE, code) }
                                     phase("start_returned")
+                                    onStartInvoked()
                                 }
                                 else -> throw Failed("AP changed after journal state=${state.ap}; no START")
                             }

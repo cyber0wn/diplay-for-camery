@@ -17,9 +17,10 @@ import java.io.InterruptedIOException
 internal object PioneerBluetoothReadiness {
     private const val SETTLE_TIMEOUT_MILLIS = 20_000L
     private const val POLL_MILLIS = 250L
+    private const val PRECONNECTED_POLL_MILLIS = 150L
     private const val PROFILE_STABLE_MILLIS = 1_500L
     private const val PREFER_BOTH_MILLIS = 3_000L
-    private const val PRECONNECTED_STABLE_MILLIS = 1_000L
+    private const val PRECONNECTED_STABLE_MILLIS = 400L
     private const val RECENT_SETTLEMENT_MILLIS = 15_000L
 
     internal fun stabilityTargetMillis(preConnected: Boolean, profiles: Int): Long = when {
@@ -145,7 +146,7 @@ internal object PioneerBluetoothReadiness {
                 announced = true
                 log("Vehicle Bluetooth connected; waiting for profile stability (max ${timeoutMillis}ms)")
             }
-            Thread.sleep(POLL_MILLIS)
+            Thread.sleep(if (preConnected) PRECONNECTED_POLL_MILLIS else POLL_MILLIS)
         }
     }
 

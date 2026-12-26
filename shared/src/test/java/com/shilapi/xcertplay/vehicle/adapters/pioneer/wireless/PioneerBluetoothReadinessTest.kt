@@ -46,8 +46,8 @@ class PioneerBluetoothReadinessTest {
     }
 
     @Test fun stabilityTargetShortensOnlyWhenAlreadyConnected() {
-        assertEquals(1_000L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = true, profiles = 2))
-        assertEquals(1_000L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = true, profiles = 3))
+        assertEquals(400L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = true, profiles = 2))
+        assertEquals(400L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = true, profiles = 3))
         assertEquals(3_000L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 2))
         assertEquals(1_500L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 3))
     }
