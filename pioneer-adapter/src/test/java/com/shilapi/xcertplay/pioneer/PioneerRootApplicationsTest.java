@@ -1,6 +1,8 @@
 package com.shilapi.xcertplay.pioneer;
 
+import android.content.ComponentName;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -8,6 +10,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -66,5 +72,48 @@ public class PioneerRootApplicationsTest {
         assertEquals("DISABLED", PioneerRootApplications.handle(new JSONObject().put("action", "STATUS"), owner(), packages)
             .getJSONArray("apps").getJSONObject(0).getString("state"));
         assertEquals(1, packages.writes);
+    }
+    @Test public void componentGroupDisablesAndRestoresWithoutKillingHostApp() throws Exception {
+        Map<String, Integer> compStates = new HashMap<>();
+        List<String> compCalls = new ArrayList<>();
+        List<Integer> callStates = new ArrayList<>();
+        List<Integer> callFlags = new ArrayList<>();
+        String expectedCaller = owner().getString("package");
+        Packages packages = new Packages() {
+            @Override public ApplicationInfo application(String name, int user) {
+                ApplicationInfo info = new ApplicationInfo();
+                info.flags = ApplicationInfo.FLAG_INSTALLED; info.enabled = true;
+                return info;
+            }
+            @Override public int enabledSetting(String name, int user) {
+                fail("must not query package enabled setting for component group");
+                return 0;
+            }
+            @Override public void setEnabled(String name, int state, int flags, int user, String caller) {
+                fail("must not call package-level setEnabled for component group");
+            }
+            @Override public int componentEnabledSetting(ComponentName component, int user) {
+                return compStates.getOrDefault(component.flattenToString(), PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
+            }
+            @Override public void setComponentEnabled(ComponentName component, int state, int flags, int user, String caller) {
+                assertEquals(10, user);
+                assertEquals(expectedCaller, caller);
+                compCalls.add(component.flattenToString());
+                callStates.add(state);
+                callFlags.add(flags);
+                compStates.put(component.flattenToString(), state);
+            }
+        };
+        JSONObject disableReq = new JSONObject().put("action", "SET").put("target", "kingcard_popup").put("disabled", true);
+        assertEquals("DISABLED", PioneerRootApplications.handle(disableReq, owner(), packages).getJSONObject("app").getString("state"));
+        assertEquals(3, compCalls.size());
+        for (int s : callStates) assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, s);
+        for (int f : callFlags) assertEquals(PackageManager.DONT_KILL_APP, f);
+        compCalls.clear(); callStates.clear(); callFlags.clear();
+        JSONObject enableReq = new JSONObject().put("action", "SET").put("target", "kingcard_popup").put("disabled", false);
+        assertEquals("ENABLED", PioneerRootApplications.handle(enableReq, owner(), packages).getJSONObject("app").getString("state"));
+        assertEquals(3, compCalls.size());
+        for (int s : callStates) assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, s);
+        for (int f : callFlags) assertEquals(PackageManager.DONT_KILL_APP, f);
     }
 }

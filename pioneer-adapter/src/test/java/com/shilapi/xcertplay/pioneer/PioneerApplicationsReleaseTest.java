@@ -116,7 +116,8 @@ public class PioneerApplicationsReleaseTest {
         assertEquals("com.tencent.wecarnavi", PioneerManagedApplication.fromId("tencent_map").packageName);
         assertEquals("com.tencent.wecarspeech", PioneerManagedApplication.fromId("tencent_speech").packageName);
         assertEquals("jp.pioneer.ceam.eom", PioneerManagedApplication.fromId("eom").packageName);
-        assertEquals("jp.pioneer.ceam.thirdpartyservice", PioneerManagedApplication.fromId("third_party_service").packageName);
+        assertEquals("jp.pioneer.ceam.home", PioneerManagedApplication.fromId("kingcard_popup").packageName);
+        assertTrue(PioneerManagedApplication.fromId("kingcard_popup").isComponentGroup());
         for (JSONObject payload : new JSONObject[]{set("AMAP", true), set("amap;reboot", true),
                 set("android", true), set("amap", true).put("package", "android"),
                 set("amap", true).put("user", 0), set("amap", true).put("disabled", 1),

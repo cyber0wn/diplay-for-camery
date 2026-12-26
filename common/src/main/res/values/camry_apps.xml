@@ -10,8 +10,8 @@
     <string name="settings_camry_apps_tencent_speech_description">Stop Tencent Voice on the head unit. Factory voice wake-up and voice controls may be affected.</string>
     <string name="settings_camry_apps_eom">Disable Electronic Owner\'s Manual</string>
     <string name="settings_camry_apps_eom_description">The built-in owner\'s manual preloads its screens at boot and delays startup, so it is disabled by default. The manual and its voice controls are unavailable while disabled.</string>
-    <string name="settings_camry_apps_third_party_service">Disable boot 4G check &amp; third-party service</string>
-    <string name="settings_camry_apps_third_party_service_description">Stop the factory third-party service (thirdpartyservice) to prevent boot-time 4G activation checks, network error prompts, and the KingCard activation screen from interrupting CarPlay. Factory account login and WeChat-to-head-unit navigation are unavailable while disabled; Home, Bluetooth, reverse camera, steering wheel keys, and CarPlay are unaffected.</string>
+    <string name="settings_camry_apps_kingcard_popup">Disable KingCard 4G activation screen</string>
+    <string name="settings_camry_apps_kingcard_popup_description">Disable only the factory KingCard UI components (MM_07_02_09 and MemberActivity) to stop them from stealing focus from CarPlay at boot. Keeps thirdpartyservice and PAL running so WeCarFlow, HUD, Home, Bluetooth, and reverse camera are unaffected.</string>
     <string name="settings_camry_apps_enabled">Enabled</string>
     <string name="settings_camry_apps_disabled">Disabled</string>
     <string name="settings_camry_apps_not_installed">Not installed</string>
