@@ -170,8 +170,10 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             if (early) {
                 // earlyStart() only runs after observing AP_STATE_DISABLED and returns
                 // only after the helper confirms AP enabled. This app now owns that AP.
+                // created/localOnly were persisted before earlyStart(), verifyCreation inside
+                // earlyAp persisted+fsynced creationStarted=true, and index/mac save() runs
+                // right after awaitEarlyInterface(), so skip a redundant fsync here.
                 state!!.put("created", true).put("creationStarted", true).put("localOnly", localOnly)
-                save()
             }
             if(initial==11 && !early) {
                 var recoveries=0

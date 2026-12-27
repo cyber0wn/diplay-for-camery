@@ -47,26 +47,39 @@ class RootCommand(private val context: Context, private val token: String,
         return result
     }
 
+    private companion object {
+        @Volatile var commandRunnerPublished = false
+        @Volatile var apGatePublished = false
+    }
+
+    private fun ensureAsset(
+        assetName: String,
+        fileName: String,
+        tempPrefix: String,
+        published: Boolean,
+        markPublished: () -> Unit,
+    ): File = synchronized(RootCommand::class.java) {
+        val target = File(context.codeCacheDir, fileName)
+        if (published && target.isFile && target.canExecute() && target.length() > 0) return target
+        val temp = File(context.codeCacheDir, "$tempPrefix-${UUID.randomUUID()}")
+        try {
+            context.assets.open(assetName).use { source -> temp.outputStream().use { source.copyTo(it) } }
+            Os.chmod(temp.path, 448)
+            check(temp.renameTo(target)) { "Cannot publish $fileName" }
+            markPublished()
+        } finally { temp.delete() }
+        target
+    }
+
     private fun assets(action: HotspotProbeAction): Pair<File?,File> {
         val gate=if(action in setOf(HotspotProbeAction.PREPARE,HotspotProbeAction.PREPARE_LOCAL_ONLY,HotspotProbeAction.OBSERVE_FIRST_5GHZ,HotspotProbeAction.EARLY_AP_5GHZ)) {
-            val file=File(context.codeCacheDir,"pioneer-ap-frequency-gate")
-            val temp=File(context.codeCacheDir,"ap-gate-${UUID.randomUUID()}")
-            try {
-                context.assets.open("pioneer-ap-frequency-gate").use { source -> temp.outputStream().use { source.copyTo(it) } }
-                Os.chmod(temp.path,448)
-                check(temp.renameTo(file)) { "Cannot publish AP frequency gate" }
-            } finally { temp.delete() }
-            file
+            ensureAsset("pioneer-ap-frequency-gate", "pioneer-ap-frequency-gate", "ap-gate", apGatePublished) {
+                apGatePublished = true
+            }
         } else null
-        val commandRunner=File(context.codeCacheDir,"pioneer-command-runner")
-        synchronized(RootCommand::class.java) {
-            val temp=File(context.codeCacheDir,"command-runner-${UUID.randomUUID()}")
-            try {
-                context.assets.open("pioneer-command-runner").use { source -> temp.outputStream().use { source.copyTo(it) } }
-                Os.chmod(temp.path,448)
-                check(temp.renameTo(commandRunner)) { "Cannot publish hotspot command runner" }
-            } finally { temp.delete() }
-        }
+        val commandRunner = ensureAsset(
+            "pioneer-command-runner", "pioneer-command-runner", "command-runner", commandRunnerPublished,
+        ) { commandRunnerPublished = true }
         return gate to commandRunner
     }
 

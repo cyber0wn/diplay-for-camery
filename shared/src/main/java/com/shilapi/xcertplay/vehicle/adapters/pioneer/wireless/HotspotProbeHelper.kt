@@ -936,10 +936,19 @@ object HotspotProbeHelper {
         return "$binary -w -t filter -I $chain 1 $direction $iface -m comment --comment $ruleTag-$chain -j ACCEPT"
     }
 
+    private fun filterSnapshotCommand(binary: String): String {
+        val saveBin = when (binary) {
+            "/system/bin/iptables" -> "/system/bin/iptables-save"
+            "/system/bin/ip6tables" -> "/system/bin/ip6tables-save"
+            else -> error("unsupported filter binary: $binary")
+        }
+        return "( [ -x $saveBin ] && $saveBin -t filter || $binary -w -t filter -S )"
+    }
+
     private fun filterTableSnapshot(): Map<String, String> {
         val binaries = listOf("/system/bin/iptables", "/system/bin/ip6tables")
         val command = binaries.mapIndexed { index, binary ->
-            "printf '\\n__DIPLAY_FILTER_TABLE_${index}__\\n'; $binary -w -t filter -S || exit 1"
+            "printf '\\n__DIPLAY_FILTER_TABLE_${index}__\\n'; ${filterSnapshotCommand(binary)} || exit 1"
         }.joinToString("\n")
         return PioneerLocalOnlyPolicy.splitFilterTables(sh(command), binaries)
     }
@@ -1033,7 +1042,7 @@ object HotspotProbeHelper {
                 append("printf '\\n__DIPLAY_AP_ROUTE__\\n'; ip -4 route show table local_network || exit 1\n")
                 binaries.forEachIndexed { index, binary ->
                     append("printf '\\n__DIPLAY_FILTER_TABLE_").append(index).append("__\\n'; ")
-                    append(binary).append(" -w -t filter -S || exit 1\n")
+                    append(filterSnapshotCommand(binary)).append(" || exit 1\n")
                 }
             }
             snapshot = PioneerLocalOnlyPolicy.splitAddressRouteAndFilterTables(sh(combinedCommand), binaries)
@@ -1067,20 +1076,22 @@ object HotspotProbeHelper {
                 applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
                     restoreLines to fallbackByBinary.getValue(binary)
                 }, log)
-            }
-            checkCancelled()
-            val afterTables = if (anyMissing) filterTableSnapshot() else beforeTables
-            for (binary in binaries) {
-                val table = afterTables.getValue(binary)
-                for (chain in carnetChains) {
-                    check(PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
-                        "AP CARNET rule verification failed: $binary $chain"
+                checkCancelled()
+                val afterTables = filterTableSnapshot()
+                for (binary in binaries) {
+                    val table = afterTables.getValue(binary)
+                    for (chain in carnetChains) {
+                        check(PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                            "AP CARNET rule verification failed: $binary $chain"
+                        }
                     }
                 }
-            }
-            val afterLocal = localSnapshotFromTables(afterTables)
-            check(rules.all { tagged(it, afterLocal) }) {
-                "AP local-only rule verification failed; recovery record retained"
+                val afterLocal = localSnapshotFromTables(afterTables)
+                check(rules.all { tagged(it, afterLocal) }) {
+                    "AP local-only rule verification failed; recovery record retained"
+                }
+            } else {
+                checkCancelled()
             }
         }
         log("AP CARNET firewall verified families=IPv4,IPv6 interface=$iface")
@@ -1112,13 +1123,13 @@ object HotspotProbeHelper {
                 applyFilterInsertBatch(restoreByBinary.mapValues { (binary, restoreLines) ->
                     restoreLines to fallbackByBinary.getValue(binary)
                 }, log)
-            }
-            val afterTables = if (anyMissing) filterTableSnapshot() else beforeTables
-            for (binary in binaries) {
-                val table = afterTables.getValue(binary)
-                for (chain in carnetChains) {
-                    check(PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
-                        "AP CARNET rule verification failed: $binary $chain"
+                val afterTables = filterTableSnapshot()
+                for (binary in binaries) {
+                    val table = afterTables.getValue(binary)
+                    for (chain in carnetChains) {
+                        check(PioneerLocalOnlyPolicy.carnetRulePresent(table, chain, iface, ruleTag)) {
+                            "AP CARNET rule verification failed: $binary $chain"
+                        }
                     }
                 }
             }
