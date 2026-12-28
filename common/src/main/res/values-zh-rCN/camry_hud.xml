@@ -23,4 +23,18 @@
     <string name="settings_camry_hud_experience_note">CarPlay 不开放道路等级、红绿灯等数据，本应用只能按引导点距离推算投射时机，HUD 体验无法完全等同原车导航。</string>
     <string name="settings_camry_hud_meters">%1$d米</string>
     <string name="settings_camry_hud_adaptive_values">普通转向：%1$d秒 / %2$d米；复杂路口：%3$d秒 / %4$d米；直行：%5$d秒 / %6$d米（提前时间 / 保底距离）。最大提前距离分别为%7$d / %8$d / %9$d米。</string>
+    <string name="settings_camry_meter_title">仪表媒体</string>
+    <string name="settings_camry_meter_song_title">CarPlay 歌曲信息</string>
+    <string name="settings_camry_meter_song_description">把当前歌曲的标题、歌手和专辑写入原厂仪表；关闭后停止发送。</string>
+    <string name="settings_camry_meter_persist_title">一直显示歌曲信息</string>
+    <string name="settings_camry_meter_persist_description">不自动清除仪表歌曲信息，并定时刷新。</string>
+    <string name="settings_camry_meter_patch_title">0152 仪表增强（实验性）</string>
+    <string name="settings_camry_meter_patch_description">仅对白名单 0152 固件生效：通过 root 内存补丁让标题行显示 CarPlay、第三行显示专辑名。重启仪表服务后自动恢复。</string>
+    <string name="settings_camry_meter_patch_hint">默认关闭。固件不匹配时不会修改仪表，只在诊断日志记录失败。</string>
+    <string name="settings_camry_meter_icon_title">仪表音源图标</string>
+    <string name="settings_camry_meter_icon_hint">需开启 0152 仪表增强后生效；关闭时也会保存选择。</string>
+    <string name="settings_camry_meter_icon_none">无符号</string>
+    <string name="settings_camry_meter_icon_iqt">爱趣听默认</string>
+    <string name="settings_camry_meter_icon_ipod">iPod 图标</string>
+    <string name="settings_camry_meter_icon_music">音乐符</string>
 </resources>

@@ -1004,6 +1004,8 @@ class CarPlayHostActivity : ComponentActivity() {
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.registerDisplayListener(clusterDisplayListener, mainHandler)
         initializeSessionLog()
+        com.shilapi.xcertplay.hud.ToyotaMeterSong.init(applicationContext)
+        com.shilapi.xcertplay.hud.MeterPatch.init(applicationContext)
         lastConfiguration = Configuration(resources.configuration)
         darkMode = savedInstanceState?.getBoolean("carplay_night_active")
             ?: nightModeOrNull(resources.configuration.uiMode) ?: false
@@ -2220,6 +2222,8 @@ class CarPlayHostActivity : ComponentActivity() {
         currentSurfaceTexture = null
         fallbackVideoView = null
         fallbackVideoBounds = null
+        com.shilapi.xcertplay.hud.MeterSongDiag.sink = null
+        com.shilapi.xcertplay.hud.DiPlayHudDiag.sink = null
         sessionLog?.append("Activity destroyed")
         sessionLog?.close()
         sessionLog = null
@@ -3325,6 +3329,13 @@ class CarPlayHostActivity : ComponentActivity() {
 
         content = pageFor("camry")
         content.addView(com.shilapi.xcertplay.settings.CamryHudSettingsSection.create(this, overlayPalette, overlay = true))
+        content.addView(
+            com.shilapi.xcertplay.settings.CamryMeterSettingsSection.create(this, overlayPalette, overlay = true),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(24) },
+        )
 
         if (advancedAudioChannelMappingSupported) {
             content = pageFor("advanced")
@@ -7466,6 +7477,12 @@ class CarPlayHostActivity : ComponentActivity() {
             )
         }
         sessionLog = activeLog
+        com.shilapi.xcertplay.hud.MeterSongDiag.sink = { message ->
+            AsyncDiagnosticLog.append(activeLog, message)
+        }
+        com.shilapi.xcertplay.hud.DiPlayHudDiag.sink = { message ->
+            AsyncDiagnosticLog.append(activeLog, message)
+        }
     }
 
     private fun refreshLogView(nowMillis: Long) {

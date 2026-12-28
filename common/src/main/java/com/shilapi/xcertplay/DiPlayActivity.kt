@@ -132,6 +132,7 @@ internal enum class SettingsCategory {
 internal enum class SettingsSection {
     CAMRY_ADAPTATION,
     CAMRY_HUD,
+    CAMRY_METER,
     CAMRY_APPLICATIONS,
     CARPLAY_CONTROLS,
     WHEEL_KEYS,
@@ -175,7 +176,7 @@ internal object SettingsInformationArchitecture {
             SettingsSection.WHEEL_KEYS,
             SettingsSection.CAR_BUTTON,
         ),
-        SettingsCategory.CAMRY to setOf(SettingsSection.CAMRY_ADAPTATION, SettingsSection.CAMRY_HUD, SettingsSection.CAMRY_APPLICATIONS),
+        SettingsCategory.CAMRY to setOf(SettingsSection.CAMRY_ADAPTATION, SettingsSection.CAMRY_HUD, SettingsSection.CAMRY_METER, SettingsSection.CAMRY_APPLICATIONS),
         SettingsCategory.DIAGNOSTICS to setOf(SettingsSection.DIAGNOSTICS),
         SettingsCategory.ADVANCED to setOf(
             SettingsSection.CLUSTER_MAP,
@@ -461,6 +462,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         rememberLaunchAppearance()
         languagePreferenceAtCreate = AppLocale.preference(this)
         com.shilapi.xcertplay.hud.BydNavigationOutputs.onAppOpened(applicationContext)
+        com.shilapi.xcertplay.hud.ToyotaMeterSong.init(applicationContext)
+        com.shilapi.xcertplay.hud.MeterPatch.init(applicationContext)
         PhoneAudioRoute.attach(applicationContext)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= 28) {
@@ -2360,6 +2363,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         filteredSection(content, SettingsSection.CAMRY_HUD,
             getString(R.string.settings_camry_hud_title), R.drawable.ic_dp_navigation) { card ->
             card.addView(com.shilapi.xcertplay.settings.CamryHudSettingsSection.create(this, palette,
+                indexText = { searchIndexSink?.add(it) }))
+        }
+        filteredSection(content, SettingsSection.CAMRY_METER,
+            getString(R.string.settings_camry_meter_title), R.drawable.ic_dp_audio) { card ->
+            card.addView(com.shilapi.xcertplay.settings.CamryMeterSettingsSection.create(this, palette,
                 indexText = { searchIndexSink?.add(it) }))
         }
         filteredSection(content, SettingsSection.CAMRY_APPLICATIONS,

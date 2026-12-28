@@ -315,6 +315,7 @@ internal object PioneerNavigationBridge {
         policy.reset()
         candidateAvailable = false
         updates.reset()
+        MeterPatch.onNavigationInactive()
         if (initialized) requestClear(worker.stopReason)
         mapOwnership?.release()
         PioneerHudCapture.event("session_end", JSONObject().put("queueOverflows", worker.overflowCount))
@@ -325,6 +326,7 @@ internal object PioneerNavigationBridge {
         resetNavStartState()
         acceptsMeterRefresh = false
         meterRefreshPending.set(false)
+        MeterPatch.onNavigationInactive()
         if (!preservePendingGuidance) updates.reset()
         reason = cause
         // A clear is also a Meter write: never erase a native map the user has reopened.
@@ -417,8 +419,12 @@ internal object PioneerNavigationBridge {
             relinquishedOutput = false
             last = guidance
             lastError = null
-            if (guidance == null) { clearPending = false; retainedInfo = null }
-            else {
+            if (guidance == null) {
+                clearPending = false
+                retainedInfo = null
+                MeterPatch.onNavigationInactive()
+            } else {
+                MeterPatch.onNavigationActive()
                 navStartPending = false
                 navStartRetries = 0
                 navStartNs = 0L

@@ -23,4 +23,18 @@
     <string name="settings_camry_hud_experience_note">CarPlay does not expose road class or traffic-signal data, so projection timing is estimated from guidance distance only. The HUD experience cannot fully match the factory navigation.</string>
     <string name="settings_camry_hud_meters">%1$d m</string>
     <string name="settings_camry_hud_adaptive_values">Turns: %1$d s / %2$d m; complex: %3$d s / %4$d m; straight: %5$d s / %6$d m (lead time / minimum distance). Maximum distances: %7$d / %8$d / %9$d m.</string>
+    <string name="settings_camry_meter_title">Instrument media</string>
+    <string name="settings_camry_meter_song_title">CarPlay song info</string>
+    <string name="settings_camry_meter_song_description">Write the current song title, artist and album to the factory instrument cluster. Turning off stops sending.</string>
+    <string name="settings_camry_meter_persist_title">Keep song info visible</string>
+    <string name="settings_camry_meter_persist_description">Do not auto-clear the instrument song info; refresh it periodically.</string>
+    <string name="settings_camry_meter_patch_title">0152 instrument enhancement (experimental)</string>
+    <string name="settings_camry_meter_patch_description">In-memory root patch for verified 0152 firmware: shows CarPlay as the title and the album on the third line. Reapplies after MeterServer restarts.</string>
+    <string name="settings_camry_meter_patch_hint">Off by default. Unsupported firmware is left unchanged and the failure is written to the diagnostic log.</string>
+    <string name="settings_camry_meter_icon_title">Instrument source icon</string>
+    <string name="settings_camry_meter_icon_hint">Applies when 0152 instrument enhancement is enabled; the selection is saved either way.</string>
+    <string name="settings_camry_meter_icon_none">No icon</string>
+    <string name="settings_camry_meter_icon_iqt">IQT default</string>
+    <string name="settings_camry_meter_icon_ipod">iPod icon</string>
+    <string name="settings_camry_meter_icon_music">Music note</string>
 </resources>

@@ -15,6 +15,8 @@ class DiPlayLauncherActivity : Activity() {
             overridePendingTransition(0, 0)
             return
         }
+        com.shilapi.xcertplay.hud.ToyotaMeterSong.init(this)
+        com.shilapi.xcertplay.hud.MeterPatch.init(this)
         val resumeProjection = Disclaimer.acceptedForCurrentVersion(this) &&
             DiPlayActivity.isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()
         val target = if (resumeProjection) CarPlayHostActivity::class.java else DiPlayActivity::class.java
