@@ -40,4 +40,15 @@ class PioneerPlaybackPolicyTest {
             }
         }
     }
+
+    @Test fun disableFreescaleNoReorderAffectsOnlyTheCurrentSession() {
+        PioneerWiredSession.begin(PioneerWiredSession.Backend.WIRELESS, verifiedDevice = true).use {
+            assertTrue(PioneerPlaybackPolicy.freescaleNoReorderEnabled)
+            PioneerPlaybackPolicy.disableFreescaleNoReorderForSession()
+            assertFalse(PioneerPlaybackPolicy.freescaleNoReorderEnabled)
+        }
+        PioneerWiredSession.begin(PioneerWiredSession.Backend.WIRELESS, verifiedDevice = true).use {
+            assertTrue(PioneerPlaybackPolicy.freescaleNoReorderEnabled)
+        }
+    }
 }

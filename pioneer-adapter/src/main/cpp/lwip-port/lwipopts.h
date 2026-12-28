@@ -12,6 +12,7 @@
 #define LWIP_IPV6_NUM_ADDRESSES 3
 #define LWIP_IPV6_SEND_ROUTER_SOLICIT 0
 #define LWIP_TCP 1
+#define LWIP_TCP_KEEPALIVE 1
 #define LWIP_UDP 1
 #define LWIP_RAW 0
 #define LWIP_DNS 0

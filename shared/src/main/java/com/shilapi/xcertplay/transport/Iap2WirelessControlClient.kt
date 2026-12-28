@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.transport
 
 import com.shilapi.xcertplay.iap2.message.Iap2CarPlayMessages
+import com.shilapi.xcertplay.iap2.message.Iap2ControlMessages
 import com.shilapi.xcertplay.iap2.message.Iap2WirelessMessages
 import com.shilapi.xcertplay.iap2.message.Iap2WirelessSessionParameters
 import com.shilapi.xcertplay.iap2.session.Iap2Session
@@ -105,6 +106,7 @@ class Iap2WirelessControlClient(
         var wirelessCarPlayAvailableSeen = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
+        val routeGuidanceRefresh = Iap2RouteGuidanceRefresh()
         try {
             while (true) {
                 val remaining = deadline.remainingMillis(keepAliveAfterDeadline)
@@ -120,9 +122,16 @@ class Iap2WirelessControlClient(
                         wirelessCarPlayAvailableSeen,
                     )
                 }
+                routeGuidanceRefresh.retryIfDue()?.let { attempt ->
+                    sendControl(Iap2ControlMessages.startRouteGuidanceUpdates())
+                    onProgress("iap2 tx=0x5200 start-route-guidance-updates retry count=$attempt")
+                }
                 location.tick(::sendControl)
                 vehicleStatus.tick(::sendControl)
-                val pollTimeout = vehicleStatus.pollTimeout(location.pollTimeout(remaining))
+                val pollTimeout = minOf(
+                    vehicleStatus.pollTimeout(location.pollTimeout(remaining)),
+                    routeGuidanceRefresh.pollTimeoutMillis()?.coerceAtLeast(1L) ?: Long.MAX_VALUE,
+                )
                 val incoming = session.recv(pollTimeout)
                 if (incoming == null) {
                     if (session.isClosed) {
@@ -150,6 +159,10 @@ class Iap2WirelessControlClient(
                         )
                     }
                     continue
+                }
+
+                if (routeGuidanceRefresh.onReceivedMessage(incoming.messageId)) {
+                    onProgress("iap2 route-guidance-update seen; 0x5200 retries stopped")
                 }
 
                 when (incoming.messageId) {

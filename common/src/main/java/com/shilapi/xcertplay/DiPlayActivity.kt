@@ -538,9 +538,17 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         val requestedPage = intent.getStringExtra("page")
         val bluetoothWake = intent.getBooleanExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, false)
+        val bootAutoConnect = isDefaultEntry(intent) &&
+            intent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto" &&
+            AirPlayPersistence.loadAutoStartOnBoot(this) && DiPlayPreferences.autoConnect(this) &&
+            !CarPlayBackgroundSession.hasSession()
         // A second generic launch has no navigation destination. Do not change the
         // current page (including connection settings) or schedule another attempt.
-        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake) return
+        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake && !bootAutoConnect) return
+        if (bootAutoConnect) {
+            initialLaunch = true
+            page = "home"
+        }
         setIntent(intent)
         connectionSettingsReturnCategory = null
         if (requestedPage != null) page = requestedPage

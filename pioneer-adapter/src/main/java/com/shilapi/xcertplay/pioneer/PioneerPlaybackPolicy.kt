@@ -8,11 +8,19 @@ object PioneerPlaybackPolicy {
         get() = !PioneerWiredSession.adaptationActive
 
     @Volatile private var freescaleNoReorderOverride: Boolean? = null
+    @Volatile private var freescaleNoReorderDisabledFor: PioneerWiredSession.Session? = null
     // Decoder configuration additionally gates this to the verified firmware, main AVC stream
     // and OMX.Freescale codec. Keep diagnostics optional for the production default.
     var freescaleNoReorderEnabled: Boolean
-        get() = freescaleNoReorderOverride ?: (PioneerWiredSession.current?.backend in setOf(PioneerWiredSession.Backend.VPN, PioneerWiredSession.Backend.WIRELESS))
+        get() = if (freescaleNoReorderDisabledFor != null &&
+            freescaleNoReorderDisabledFor === PioneerWiredSession.current) false
+        else freescaleNoReorderOverride ?: (PioneerWiredSession.current?.backend in setOf(PioneerWiredSession.Backend.VPN, PioneerWiredSession.Backend.WIRELESS))
         set(value) { freescaleNoReorderOverride = value }
+
+    /** Disable the comparison for this session only; the next session may try it again. */
+    fun disableFreescaleNoReorderForSession() {
+        freescaleNoReorderDisabledFor = PioneerWiredSession.current
+    }
 
     // Read on each media write so a diagnostic override can still change a running session.
     @Volatile var audioClockTrimOverride: Boolean? = null

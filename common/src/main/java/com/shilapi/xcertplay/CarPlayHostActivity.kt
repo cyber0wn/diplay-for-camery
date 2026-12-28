@@ -11,6 +11,7 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
@@ -699,6 +700,51 @@ class CarPlayHostActivity : ComponentActivity() {
     private val themeDiagnostics = ThemeModeDiagnostics()
     private var lastConfiguration: Configuration? = null
     private var activeAirPlaySession: AirPlaySession? = null
+    private var apDisconnectReceiver: android.content.BroadcastReceiver? = null
+    private var apDisconnectGeneration = 0
+
+    private fun stopApDisconnectMonitor() {
+        apDisconnectGeneration++
+        apDisconnectReceiver?.let { runCatching { unregisterReceiver(it) } }
+        apDisconnectReceiver = null
+    }
+
+    private fun startApDisconnectMonitor(session: AirPlaySession) {
+        stopApDisconnectMonitor()
+        if (!wirelessEnabled || wirelessHotspotMode != WirelessHotspotMode.PIONEER_VEHICLE ||
+            !com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) return
+        val generation = apDisconnectGeneration
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != "jp.pioneer.ceam.AP_STA_CONNECT_CHANGED" ||
+                    intent.getBooleanExtra("connected", true)) return
+                Thread({
+                    try {
+                        Thread.sleep(1_500)
+                        repeat(2) { sample ->
+                            val result = com.shilapi.xcertplay.pioneer.PioneerRootSession.request(
+                                applicationContext, "PROBE",
+                                org.json.JSONObject().put("action", "AP_STATION_COUNT"), 6_000,
+                            ) { !shuttingDown.get() }
+                            if (result.getInt("count") != 0) return@Thread
+                            if (sample == 0) Thread.sleep(1_000)
+                        }
+                        runOnUiThread {
+                            if (generation != apDisconnectGeneration || activeAirPlaySession !== session ||
+                                controllerGeneration != restartGeneration || shuttingDown.get()) return@runOnUiThread
+                            stopApDisconnectMonitor()
+                            reconnectAfterLoss("Pioneer AP has no associated stations")
+                        }
+                    } catch (failure: Exception) {
+                        appendLog("AP disconnect confirmation unavailable; keeping CarPlay session: ${failure.message}")
+                    }
+                }, "pioneer-ap-disconnect-check").apply { isDaemon = true; start() }
+            }
+        }
+        apDisconnectReceiver = receiver
+        val filter = IntentFilter("jp.pioneer.ceam.AP_STA_CONNECT_CHANGED")
+        ContextCompat.registerReceiver(this@CarPlayHostActivity, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+    }
     private val activeScreenStreamTypes = mutableSetOf<Int>()
     private var handshakeResetInProgress = false
     private var startAfterHandshakeReset = false
@@ -2126,6 +2172,7 @@ class CarPlayHostActivity : ComponentActivity() {
         vpnRootGeneration++
         vpnRootFailureDialog?.dismiss()
         vpnRootFailureDialog = null
+        stopApDisconnectMonitor()
         CarPlayBackgroundSession.clearHost(this)
         stopObservingCamryNight?.invoke()
         stopObservingCamryNight = null
@@ -5660,6 +5707,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeAirPlaySession = session
+                    startApDisconnectMonitor(session)
                     val pending = pendingIphoneCornerMask
                     if (pending?.first === session) {
                         installIphoneCornerMask(session, pending.second.first, pending.second.second)
@@ -5716,6 +5764,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
+                    stopApDisconnectMonitor()
                     startupRetryBudget.disconnected()
                     activeAirPlaySession = null
                     clearIphoneCornerMask()
@@ -5737,6 +5786,7 @@ class CarPlayHostActivity : ComponentActivity() {
             override fun onTransportError(message: String) {
                 runOnUiThread {
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
+                    stopApDisconnectMonitor()
                     callPopupSessionReady = false
                     updateCallPopupGuard()
                     startupRetryBudget.disconnected()

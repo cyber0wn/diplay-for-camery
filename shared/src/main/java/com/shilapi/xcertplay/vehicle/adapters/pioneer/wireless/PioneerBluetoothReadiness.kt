@@ -16,16 +16,18 @@ import java.io.InterruptedIOException
  */
 internal object PioneerBluetoothReadiness {
     private const val SETTLE_TIMEOUT_MILLIS = 20_000L
-    private const val POLL_MILLIS = 250L
-    private const val PRECONNECTED_POLL_MILLIS = 150L
-    private const val PROFILE_STABLE_MILLIS = 1_500L
-    private const val PREFER_BOTH_MILLIS = 3_000L
+    private const val POLL_MILLIS = 100L
+    private const val PROFILE_STABLE_MILLIS = 1_000L
+    private const val PROFILE_STABLE_BOTH_MILLIS = 500L
+    private const val PREFER_BOTH_MILLIS = 1_500L
     private const val PRECONNECTED_STABLE_MILLIS = 400L
-    private const val RECENT_SETTLEMENT_MILLIS = 15_000L
+    private const val RECENT_SETTLEMENT_MILLIS = 30 * 60 * 1_000L
+
+    internal fun phoneProfiles(profiles: Int): Int = profiles and 0x03
 
     internal fun stabilityTargetMillis(preConnected: Boolean, profiles: Int): Long = when {
         preConnected -> PRECONNECTED_STABLE_MILLIS
-        profiles == 3 -> PROFILE_STABLE_MILLIS
+        phoneProfiles(profiles) == 3 -> PROFILE_STABLE_BOTH_MILLIS
         else -> PREFER_BOTH_MILLIS
     }
 
@@ -39,14 +41,14 @@ internal object PioneerBluetoothReadiness {
 
     internal fun recordSettlement(address: String, profiles: Int, settledAtMs: Long) {
         synchronized(settlementLock) {
-            recentSettlement = RecentSettlement(address, profiles, settledAtMs)
+            recentSettlement = RecentSettlement(address, phoneProfiles(profiles), settledAtMs)
         }
     }
 
     internal fun canReuseSettlement(address: String, profiles: Int, nowMs: Long): Boolean {
         val saved = synchronized(settlementLock) { recentSettlement } ?: return false
         return PioneerBlueforceNative.sameAddress(saved.address, address) &&
-            saved.profiles == profiles &&
+            saved.profiles == phoneProfiles(profiles) &&
             (nowMs - saved.settledAtMs) in 0..RECENT_SETTLEMENT_MILLIS
     }
 
@@ -111,8 +113,9 @@ internal object PioneerBluetoothReadiness {
                 stableMask = -1
                 stableSince = 0L
             } else {
+                val phoneMask = phoneProfiles(profiles)
                 if (reuseRecentSettlement && canReuseSettlement(address, profiles, now)) {
-                    val kind = when (profiles and 0x03) {
+                    val kind = when (phoneMask) {
                         1 -> ProfileKind.HFP_ONLY
                         2 -> ProfileKind.A2DP_ONLY
                         else -> ProfileKind.BOTH
@@ -122,23 +125,33 @@ internal object PioneerBluetoothReadiness {
                     return ReadyDevice(device!!, profiles, kind)
                 }
                 if (firstQualifiedAt == 0L) firstQualifiedAt = now
-                if (profiles != stableMask) {
-                    stableMask = profiles
+                if (phoneMask != stableMask) {
+                    stableMask = phoneMask
                     stableSince = now
                     log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
                 }
-                val minStable = if (preConnected) PRECONNECTED_STABLE_MILLIS else PROFILE_STABLE_MILLIS
+                val both = phoneMask == 3
+                val minStable = when {
+                    preConnected -> PRECONNECTED_STABLE_MILLIS
+                    both -> PROFILE_STABLE_BOTH_MILLIS
+                    else -> PROFILE_STABLE_MILLIS
+                }
                 val preferBoth = if (preConnected) PRECONNECTED_STABLE_MILLIS else PREFER_BOTH_MILLIS
                 val stable = now - stableSince >= minStable
-                if (stable && (profiles == 3 || now - firstQualifiedAt >= preferBoth)) {
-                    val kind = when (profiles and 0x03) {
-                        1 -> ProfileKind.HFP_ONLY
-                        2 -> ProfileKind.A2DP_ONLY
-                        else -> ProfileKind.BOTH
+                if (stable) {
+                    val configuredLacksHfp = !preConnected && !both && runCatching {
+                        binder.output(81, checkNotNull(device).handle)
+                    }.getOrNull()?.let { it and 0x01 == 0 } == true
+                    if (both || configuredLacksHfp || now - firstQualifiedAt >= preferBoth) {
+                        val kind = when (phoneMask) {
+                            1 -> ProfileKind.HFP_ONLY
+                            2 -> ProfileKind.A2DP_ONLY
+                            else -> ProfileKind.BOTH
+                        }
+                        recordSettlement(address, profiles, now)
+                        log("Vehicle Bluetooth profile ready=${kind.name} profiles=$profiles stableMs=${now - stableSince}")
+                        return ReadyDevice(device!!, profiles, kind)
                     }
-                    recordSettlement(address, profiles, now)
-                    log("Vehicle Bluetooth profile ready=${kind.name} profiles=$profiles stableMs=${now - stableSince}")
-                    return ReadyDevice(device!!, profiles, kind)
                 }
             }
             if (now >= deadline) throw failure()
@@ -146,7 +159,7 @@ internal object PioneerBluetoothReadiness {
                 announced = true
                 log("Vehicle Bluetooth connected; waiting for profile stability (max ${timeoutMillis}ms)")
             }
-            Thread.sleep(if (preConnected) PRECONNECTED_POLL_MILLIS else POLL_MILLIS)
+            Thread.sleep(POLL_MILLIS)
         }
     }
 

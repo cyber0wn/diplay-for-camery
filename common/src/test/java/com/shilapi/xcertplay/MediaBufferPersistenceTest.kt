@@ -46,7 +46,7 @@ class MediaBufferPersistenceTest {
     }
 
     @Test fun wirelessRejectsWiredOnlyPresets() {
-        AirPlayPersistence.saveMediaBufferMillis(context, wireless = true, millis = 100)
+        AirPlayPersistence.saveMediaBufferMillis(context, wireless = true, millis = 50)
         assertEquals(300, AirPlayPersistence.loadMediaBufferMillis(context, wireless = true))
     }
 }

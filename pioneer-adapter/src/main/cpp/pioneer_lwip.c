@@ -141,6 +141,8 @@ static err_t on_tcp_accept(void *arg, struct tcp_pcb *pcb, err_t error) {
  int result=connect(c->fd,(struct sockaddr*)&dest,sizeof(dest));
  if(result<0&&errno!=EINPROGRESS){note("LWIP_LOCAL_CONNECT_FAIL port=%u errno=%d",port->port,errno);forget_connection(c);tcp_abort(pcb);return ERR_ABRT;}
  c->connecting=result<0;tcp_arg(pcb,c);tcp_recv(pcb,on_tcp_recv);tcp_err(pcb,on_tcp_error);tcp_nagle_disable(pcb);
+ ip_set_option(pcb,SOF_KEEPALIVE);pcb->keep_idle=10000;pcb->keep_intvl=3000;pcb->keep_cnt=3;
+ note("LWIP_TCP_PEER_HEALTH port=%u idleMs=10000 intervalMs=3000 probes=3",port->port);
  note("LWIP_TCP_ACCEPT port=%u remote=%u connectionId=%lu",port->port,pcb->remote_port,c->id);return ERR_OK;
 }
 static struct tcp_port *add_tcp_port(unsigned short port) {

@@ -25,6 +25,8 @@ class PioneerHudMapOwnership(context: Context) {
         selectedSource = -1
     }
 
+    fun setOnFilterFeedback(listener: (() -> Unit)?) { filter.onFeedback = listener }
+
     fun maintain(active: Boolean) { filter.maintain(active && runCatching { source() in 0..1 }.getOrDefault(false)) }
 
     fun acquire(): Boolean = try {

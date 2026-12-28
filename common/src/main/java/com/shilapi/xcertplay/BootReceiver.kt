@@ -22,6 +22,10 @@ import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFreq
 /** Starts DiPlay after boot and releases deferred third-party launch requests. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_LOCKED_BOOT_COMPLETED) {
+            onLockedBootCompleted(context)
+            return
+        }
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             if (!gateReady() && intent.hasExtra(UsbManager.EXTRA_DEVICE)) {
                 prepareBootAp(context, "usb_attached")
@@ -96,8 +100,50 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
 
+    /**
+     * LOCKED_BOOT_COMPLETED arrives earlier than BOOT_COMPLETED. Launch DiPlay and prewarm
+     * root/MFi immediately instead of waiting for the later boot broadcast.
+     */
+    private fun onLockedBootCompleted(context: Context) {
+        val launchEnabled = runCatching { AirPlayPersistence.loadAutoStartOnBoot(context) }.getOrDefault(false)
+        Log.i(TAG, "LOCKED_BOOT_RECEIVED launchEnabled=$launchEnabled")
+        if (!launchEnabled || bootLaunchDispatched) return
+        if (CarPlayBackgroundSession.hasProjection()) {
+            Log.i(TAG, "UI_ROUTE skip locked-boot launch while projection exists")
+            return
+        }
+        val pioneer = runCatching { gateApplies(context) }.getOrDefault(false)
+        if (pioneer) runCatching {
+            prepareBootAp(context, "locked_boot")
+            com.shilapi.xcertplay.pioneer.PioneerRootSession.start(context.applicationContext)
+            prewarmMfiIdentity(context.applicationContext)
+        }
+        val openedAt = SystemClock.elapsedRealtime()
+        val launch = Intent(context, DiPlayActivity::class.java).apply {
+            if (pioneer) {
+                putExtra(GATE_OPENED_AT, openedAt)
+                authorizeBootHotspotCheck(openedAt)
+                Log.w(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_OPENED monoMs=$openedAt source=locked_boot")
+            }
+            putExtra(ConnectionAnalytics.SOURCE_EXTRA, "boot_auto")
+            setAction(Intent.ACTION_MAIN)
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        try {
+            context.startActivity(launch)
+            bootLaunchDispatched = true
+            StartupDiagnosticSnapshot.launchResult(context)
+            Log.i(TAG, "LOCKED_BOOT launched DiPlay source=locked_boot_completed")
+        } catch (error: RuntimeException) {
+            StartupDiagnosticSnapshot.launchResult(context, error)
+            Log.w(TAG, "LOCKED_BOOT could not launch DiPlayActivity", error)
+        }
+    }
+
     internal companion object {
         const val GATE_OPENED_AT = "camry_boot_gate_mono_ms"
+        private const val ACTION_LOCKED_BOOT_COMPLETED = "android.intent.action.LOCKED_BOOT_COMPLETED"
         private const val CHECK_BOOT_GATE = "com.shilapi.xcertplay.CHECK_CAMRY_BOOT_GATE"
         private const val FROM_THIRD_PARTY = "from_third_party"
         private const val FROM_USB = "from_usb"

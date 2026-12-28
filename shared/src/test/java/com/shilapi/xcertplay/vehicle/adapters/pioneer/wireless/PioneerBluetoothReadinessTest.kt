@@ -36,8 +36,9 @@ class PioneerBluetoothReadinessTest {
         assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 10_000L))
         PioneerBluetoothReadiness.recordSettlement("aa:bb:cc:dd:ee:ff", 2, 10_000L)
         assertTrue(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 20_000L))
-        assertTrue(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 25_000L))
-        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 25_001L))
+        assertTrue(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 0x82, 20_000L))
+        assertTrue(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 1_810_000L))
+        assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 1_810_001L))
         assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 3, 12_000L))
         assertFalse(PioneerBluetoothReadiness.canReuseSettlement("11:22:33:44:55:66", 2, 12_000L))
         assertFalse(PioneerBluetoothReadiness.canReuseSettlement("AA:BB:CC:DD:EE:FF", 2, 9_999L))
@@ -48,7 +49,8 @@ class PioneerBluetoothReadinessTest {
     @Test fun stabilityTargetShortensOnlyWhenAlreadyConnected() {
         assertEquals(400L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = true, profiles = 2))
         assertEquals(400L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = true, profiles = 3))
-        assertEquals(3_000L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 2))
-        assertEquals(1_500L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 3))
+        assertEquals(1_500L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 2))
+        assertEquals(500L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 3))
+        assertEquals(500L, PioneerBluetoothReadiness.stabilityTargetMillis(preConnected = false, profiles = 131))
     }
 }

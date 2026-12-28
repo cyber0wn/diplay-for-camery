@@ -14,6 +14,7 @@ internal class PioneerHudFilter(
 ) {
     private val app = context.applicationContext
     private val inFlight = AtomicBoolean()
+    @Volatile var onFeedback: (() -> Unit)? = null
     @Volatile private var feedback = JSONObject()
     @Volatile private var launchError: String? = null
     @Volatile private var exceptionChain: String? = null
@@ -67,6 +68,7 @@ internal class PioneerHudFilter(
                         }
                     } else request("HUD_STATUS")
                 }
+                var notifyFeedback = false
                 synchronized(this) {
                     if (version == generation) {
                         feedback = response
@@ -77,8 +79,10 @@ internal class PioneerHudFilter(
                         if (active && (!response.optBoolean("ready") ||
                                 response.optLong("readyUntilElapsedMs") < writtenDeadline) && response.optString("state") != "ERROR")
                             nextInspectionMs = SystemClock.elapsedRealtime() + 250
+                        notifyFeedback = active
                     }
                 }
+                if (notifyFeedback) runCatching { onFeedback?.invoke() }
             } catch (error: Exception) {
                 synchronized(this) {
                     if (version == generation) {

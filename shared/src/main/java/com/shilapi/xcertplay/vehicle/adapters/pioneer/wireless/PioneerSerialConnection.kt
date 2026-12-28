@@ -100,7 +100,6 @@ internal class PioneerSerialConnection(
         PioneerBluetoothReadiness.invalidateSettlement()
         owned = true
         check(adapter.connectProfiles(device, requested)) { "所选 iPhone 的 connectProfile 未受理" }
-        Thread.sleep(2_000)
         waitFor("所选 iPhone 串口配置完成", 30_000) {
             binder.output(81, device.handle) == requested && adapter.query("isConnecting") == false
         }
@@ -163,7 +162,37 @@ internal class PioneerSerialConnection(
             check(PioneerBlueforceNative.close() == 0) { "连接前注销失败" }
             check(PioneerBlueforceNative.open() == "OK") { "连接前重新注册失败" }
             owned = true // Even a timed-out/rejected IPC may have changed the server.
-            check(binder.startCandidate() == listOf(0)) { "index0 连接未受理；-109 表示选择阶段没有目标" }
+            val startResult = binder.startCandidate()
+            log("Pioneer serial startCandidate result=$startResult target=${device.address}")
+            if (startResult != listOf(0)) {
+                if (startResult == listOf(-104)) {
+                    log("CarPlay 串口首次启动被拒绝：返回值=$startResult；重新确认目标手机蓝牙 profile")
+                    if (!idle()) {
+                        runCatching { binder.stopCandidate() }
+                        waitFor("-104 后串口释放", 8_000, cleanup = true) { idle() }
+                    }
+                    if (!idle()) runCatching { repair.clearIdle() }
+                    check(idle()) { "-104 后串口仍未空闲" }
+                    refreshStableDevice()
+                    ensureSelectedPhoneAppleSerial()
+                    check(idle()) { "-104 恢复后串口未保持空闲" }
+                    var callbackState = repair.audit()
+                    if (!callbackState.registered) callbackState = repair.repair()
+                    if (callbackState.ports.any { it.cached != 0 }) {
+                        callbackState = repair.clearIdle()
+                    }
+                    check(callbackState.registered && callbackState.ports.all {
+                        it.cached == 0 && !it.connected && it.lowerStatus == 0
+                    }) { "-104 恢复后先锋串口回调或缓存状态仍异常" }
+                    check(PioneerBlueforceNative.close() == 0) { "-104 后注销失败" }
+                    check(PioneerBlueforceNative.open() == "OK") { "-104 后重新注册失败" }
+                }
+                val retryStartResult = if (startResult == listOf(-104)) binder.startCandidate() else startResult
+                if (startResult == listOf(-104)) log("Pioneer serial startCandidate retry result=$retryStartResult target=${device.address}")
+                if (retryStartResult != listOf(0)) {
+                    profileConflict("iPhone 普通蓝牙已连接，但 CarPlay 串口启动被拒绝：返回值=$retryStartResult；已停止自动重试")
+                }
+            }
             var cacheReady = runCatching {
                 waitFor("index0 连接", 20000) { binder.query(134, 0) == listOf(0, 1) }
             }
@@ -200,7 +229,10 @@ internal class PioneerSerialConnection(
                 ensureSelectedPhoneAppleSerial()
                 refreshStableDevice()
                 owned = true
-                check(binder.startCandidate() == listOf(0)) { "index0 重连未受理" }
+                val retryResult = binder.startCandidate()
+                if (retryResult != listOf(0)) {
+                    profileConflict("CarPlay 串口重新启动被拒绝：返回值=$retryResult；已停止自动重试")
+                }
                 cacheReady = runCatching {
                     waitFor("index0 重连", 20000) { binder.query(134, 0) == listOf(0, 1) }
                 }
@@ -236,6 +268,9 @@ internal class PioneerSerialConnection(
             if(owned) {
                 val audited = runCatching { cleanupRepair.audit() }.getOrNull()
                 val port = audited?.ports?.firstOrNull { it.index == 0 }
+                log("PIONEER_SERIAL_CLEANUP audit=${audited?.status ?: "unavailable"} " +
+                    "registered=${audited?.registered} cached=${port?.cached} " +
+                    "lowerStatus=${port?.lowerStatus} connected=${port?.connected}")
                 if(port != null && (port.connected || port.lowerStatus!=0)) {
                     val sameOwner = PioneerSerialOwnership.matchesPort(device.address,port.address,port.uuid,port.index)
                     val foreignAppleCandidate = PioneerSerialOwnership.isAppleCandidate(port.uuid, port.index)
@@ -280,7 +315,7 @@ internal class PioneerSerialConnection(
             check(cleanup || !cancelled.get()) { "Pioneer connection cancelled" }
             if(ready())return
             check(SystemClock.elapsedRealtime()<end) { "$description timed out" }
-            Thread.sleep(100)
+            Thread.sleep(50)
         }
     }
 

@@ -14,7 +14,7 @@ import java.io.InputStream;
 public final class PioneerProbeRootHelper {
     private static final int MAX_OUTPUT = 64 * 1024;
 
-    static JSONObject runTask(String action, String command, String arg) throws Exception {
+    static JSONObject runTask(String action, String command, String arg, java.io.File files, int ownerUid) throws Exception {
         if (android.os.Process.myUid() != 0) throw new SecurityException("Root service required");
         PioneerRootSessionHelper.checkTask();
         switch (action == null ? "" : action) {
@@ -32,6 +32,8 @@ public final class PioneerProbeRootHelper {
                 return staOff();
             case "WIFI_POLICY":
                 return wifiPolicy(arg);
+            case "AP_STATION_COUNT":
+                return apStationCount(files, ownerUid);
             case "SHELL":
                 requireCommand(command);
                 return new JSONObject().put("output", shell(command, 60_000));
@@ -61,6 +63,20 @@ public final class PioneerProbeRootHelper {
             default:
                 throw new IllegalArgumentException("unknown probe action");
         }
+    }
+
+    private static JSONObject apStationCount(java.io.File files, int ownerUid) throws Exception {
+        PioneerRootSessionHelper.checkTask();
+        java.io.File cache = new java.io.File(files.getCanonicalFile().getParentFile(), "code_cache").getCanonicalFile();
+        java.io.File binary = new java.io.File(cache, "pioneer-wifi-audit");
+        if (!binary.isFile() || !binary.getCanonicalFile().getParentFile().equals(cache) ||
+            android.system.Os.stat(binary.getPath()).st_uid != ownerUid)
+            throw new java.io.IOException("AP station audit unavailable or owner mismatch");
+        String output = commandOutput(new String[]{binary.getAbsolutePath(), "stations"}, 3_000, 16 * 1024);
+        java.util.regex.Matcher count = java.util.regex.Pattern.compile("(?m)^AP_station_records=(\\d+)$").matcher(output);
+        if (!output.contains("station_query_complete=1") || !count.find())
+            throw new java.io.IOException("AP station audit did not complete");
+        return new JSONObject().put("count", Integer.parseInt(count.group(1)));
     }
 
     /** Read-only boot gate; no Activity launch, HOME injection or hardware mutations. */

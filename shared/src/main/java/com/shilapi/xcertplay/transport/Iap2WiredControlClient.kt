@@ -71,6 +71,7 @@ class Iap2WiredControlClient(
         var startLimitLogged = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
+        val routeGuidanceRefresh = Iap2RouteGuidanceRefresh()
         try {
             while (true) {
                 if (LocalConnectionExperiments.WIRED_START_REQUEST_RETRIES && carPlayStartSessions > 0 && startRetries < 3 && startRequests < maxStartRequests && retryNetworkReady() && System.nanoTime() >= nextStartRetry) {
@@ -85,11 +86,19 @@ class Iap2WiredControlClient(
                 if (remaining == 0L) {
                     return Iap2WiredControlResult(Iap2WiredControlTerminal.TIMED_OUT, stage, forwardedFrames, carPlayStartSessions)
                 }
+                routeGuidanceRefresh.retryIfDue()?.let { attempt ->
+                    send(Iap2ControlMessages.startRouteGuidanceUpdates(), deadlineNanos)
+                    onProgress("iap2 tx=0x5200 start-route-guidance-updates retry count=$attempt")
+                }
                 location.tick { send(it, deadlineNanos) }
                 vehicleStatus.tick { send(it, deadlineNanos) }
-                val pollTimeout = if (LocalConnectionExperiments.SHORT_CONTROL_POLL)
+                val basePollTimeout = if (LocalConnectionExperiments.SHORT_CONTROL_POLL)
                     minOf(1_000L, vehicleStatus.pollTimeout(location.pollTimeout(remaining)))
                 else vehicleStatus.pollTimeout(location.pollTimeout(remaining))
+                val pollTimeout = minOf(
+                    basePollTimeout,
+                    routeGuidanceRefresh.pollTimeoutMillis()?.coerceAtLeast(1L) ?: Long.MAX_VALUE,
+                )
                 val incoming = session.recv(pollTimeout)
                 if (incoming == null) {
                     if (session.isClosed) {
@@ -109,6 +118,10 @@ class Iap2WiredControlClient(
                         )
                     }
                     continue
+                }
+
+                if (routeGuidanceRefresh.onReceivedMessage(incoming.messageId)) {
+                    onProgress("iap2 route-guidance-update seen; 0x5200 retries stopped")
                 }
 
                 when (incoming.messageId) {

@@ -190,7 +190,7 @@ public final class PioneerRootSessionHelper {
                                             case "APPLICATIONS": result = PioneerRootApplications.handle(payload, owner); break;
                                             case "ADB": result = PioneerAdbHelper.runTask(payload.getBoolean("enabled")); break;
                                             case "PROBE": result = PioneerProbeRootHelper.runTask(
-                                                payload.optString("action"), payload.optString("command"), payload.optString("arg")); break;
+                                                payload.optString("action"), payload.optString("command"), payload.optString("arg"), files, owner.getInt("uid")); break;
                                             case "DIAGNOSTIC": result = PioneerRootDiagnostics.run(payload.getString("name"), () -> task.current(closed)); break;
                                             default: result = hudService.handle(operation, payload); break;
                                         }

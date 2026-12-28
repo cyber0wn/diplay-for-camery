@@ -1330,7 +1330,7 @@ private class VideoDecoder(
         if (error is IllegalStateException) {
             if (com.shilapi.xcertplay.pioneer.PioneerPlaybackPolicy.freescaleNoReorderEnabled &&
                 com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) {
-                com.shilapi.xcertplay.pioneer.PioneerPlaybackPolicy.freescaleNoReorderEnabled = false
+                com.shilapi.xcertplay.pioneer.PioneerPlaybackPolicy.disableFreescaleNoReorderForSession()
                 report("Freescale no-reorder comparison disabled after codec failure")
             }
             dropMtkTuning("codec failed during $stage")
@@ -1596,7 +1596,7 @@ private class VideoDecoder(
             }
             if (codecName.startsWith("OMX.Freescale.") &&
                 com.shilapi.xcertplay.pioneer.PioneerPlaybackPolicy.freescaleNoReorderEnabled) {
-                com.shilapi.xcertplay.pioneer.PioneerPlaybackPolicy.freescaleNoReorderEnabled = false
+                com.shilapi.xcertplay.pioneer.PioneerPlaybackPolicy.disableFreescaleNoReorderForSession()
                 report("Freescale no-reorder comparison refused; next attempt uses default")
             }
             reportFailure("stage=configure phase=$phase phaseMs=$phaseMs elapsedMs=$elapsedMs " +
