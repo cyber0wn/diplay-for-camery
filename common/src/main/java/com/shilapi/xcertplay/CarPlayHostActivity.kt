@@ -709,7 +709,7 @@ class CarPlayHostActivity : ComponentActivity() {
         apDisconnectReceiver = null
     }
 
-    private fun startApDisconnectMonitor(session: AirPlaySession) {
+    private fun startApDisconnectMonitor(session: AirPlaySession, controllerGeneration: Int) {
         stopApDisconnectMonitor()
         if (!wirelessEnabled || wirelessHotspotMode != WirelessHotspotMode.PIONEER_VEHICLE ||
             !com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) return
@@ -5707,7 +5707,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeAirPlaySession = session
-                    startApDisconnectMonitor(session)
+                    startApDisconnectMonitor(session, controllerGeneration)
                     val pending = pendingIphoneCornerMask
                     if (pending?.first === session) {
                         installIphoneCornerMask(session, pending.second.first, pending.second.second)
