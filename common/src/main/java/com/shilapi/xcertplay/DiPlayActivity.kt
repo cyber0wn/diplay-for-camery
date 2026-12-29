@@ -190,7 +190,7 @@ internal object SettingsInformationArchitecture {
 }
 
 /** Upstream DiPlay release this Camry fork is based on, named on the home footer. */
-private const val UPSTREAM_DIPLAY_VERSION = "0.2.21"
+private const val UPSTREAM_DIPLAY_VERSION = "0.2.23"
 
 /** DiAuto's visual language, with a connection flow for an independent CarPlay receiver. */
 class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
@@ -1107,7 +1107,18 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             "settings" -> !SettingsLayoutPreferences.isActive(this)
             else -> true
         }
-        val scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; clipToPadding = false }
+        val scroll = ScrollView(this).apply {
+            if (page == "home") {
+                background = com.shilapi.xcertplay.connection.CamryCockpitBackdropDrawable(
+                    appNight,
+                    resources.displayMetrics.density,
+                )
+            } else {
+                setBackgroundColor(BG)
+            }
+            isFillViewport = true
+            clipToPadding = false
+        }
         rootScroll = scroll
         val content = column()
         scroll.addView(content)
@@ -1210,32 +1221,68 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     private fun standardHeader(compact: Boolean): LinearLayout = row().apply {
         gravity = Gravity.CENTER_VERTICAL
+        val isHome = page == "home"
+        val ck = com.shilapi.xcertplay.connection.CamryCockpitColors.of(appNight)
+        val density = resources.displayMetrics.density
         val logoSize = dp(if (compact) 30 else 36)
         addView(ImageView(this@DiPlayActivity).apply {
-            setImageResource(R.drawable.ic_carplay)
+            if (isHome) {
+                setImageDrawable(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.drawable(
+                        com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.DIPLAY_MARK,
+                        ck.accent,
+                    ),
+                )
+            } else {
+                setImageResource(R.drawable.ic_carplay)
+            }
             contentDescription = getString(R.string.carplay)
         }, LinearLayout.LayoutParams(logoSize, logoSize))
         addView(column().apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label(getString(if (page == "home") R.string.home_title else R.string.diplay), if (compact) 20 else 26, TEXT, true,
+            val titleRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            titleRow.addView(label(getString(if (isHome) R.string.home_title else R.string.diplay), if (compact) 20 else 24, if (isHome) ck.text else TEXT, true,
                 centreGlyphs = androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]!!.language != "zh").apply {
                 setPadding(if (compact) dp(8) else dp(12), 0, 0, 0)
             })
-            if (page == "home" && AirPlayPersistence.loadShowFreeSafetyNotice(this@DiPlayActivity)) {
+            if (isHome && !compact) {
+                titleRow.addView(label(getString(R.string.cockpit_brand_badge), 11, ck.accent, true).apply {
+                    letterSpacing = 0.06f
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                        density, ck.brandPillFill, ck.cardBorder, radiusDp = 8f,
+                    )
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+            }
+            addView(titleRow)
+            if (isHome && AirPlayPersistence.loadShowFreeSafetyNotice(this@DiPlayActivity)) {
                 // The licence notice sits under the title, both centred against the logo on the left.
                 addView(label(getString(R.string.home_license_notice), if (compact) 11 else 12, WARNING).apply {
                     setPadding(if (compact) dp(8) else dp(12), dp(2), 0, 0)
                 })
             }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(appearanceButton(), LinearLayout.LayoutParams(dp(if (compact) 44 else 52), dp(if (compact) 44 else 52)).apply {
-            marginEnd = dp(if (compact) 8 else 12)
+        if (isHome && !compact) {
+            addView(android.widget.TextClock(this@DiPlayActivity).apply {
+                format24Hour = "HH:mm"
+                format12Hour = "h:mm"
+                textSize = 13f
+                setTextColor(ck.muted)
+                fontFeatureSettings = "tnum"
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(12) })
+        }
+        addView(appearanceButton(), LinearLayout.LayoutParams(dp(if (compact) 44 else 48), dp(if (compact) 44 else 48)).apply {
+            marginEnd = dp(if (compact) 8 else 10)
         })
-        addView(headerButton(if (page == "home") getString(R.string.car_home) else getString(R.string.back),
-            if (page == "home") R.drawable.ic_dp_car else R.drawable.ic_dp_back, compact) {
-            if (page == "home") startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+        addView(headerButton(if (isHome) getString(R.string.car_home) else getString(R.string.back),
+            if (isHome) R.drawable.ic_dp_car else R.drawable.ic_dp_back, compact) {
+            if (isHome) startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
             else navigateBack()
-        }, LinearLayout.LayoutParams(-2, if (compact) dp(44) else dp(52)))
+        }.apply {
+            if (isHome) {
+                background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.frostedPill(density, ck, radiusDp = 26f)
+            }
+        }, LinearLayout.LayoutParams(-2, if (compact) dp(44) else dp(48)))
     }
 
     private fun navigateBack() {
@@ -1350,25 +1397,33 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     private fun home(content: LinearLayout) {
         val compact = isCompactLayout
-        fun homeButton(title: String, primary: Boolean, click: () -> Unit) = button(title, primary, click)
         val wide = resources.configuration.screenWidthDp >= 850
+        val ck = com.shilapi.xcertplay.connection.CamryCockpitColors.of(appNight)
+        val density = resources.displayMetrics.density
+        val running = CarPlayBackgroundSession.hasSession()
+
+        fun cockpitPrimaryButton(title: String, click: () -> Unit) = SettingButton(this, ck.muted, ck.accent).apply {
+            isAllCaps = false; textSize = 16f; setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.primaryGradientButton(density, ck, radiusDp = 18f)
+            setPadding(dp(20), 0, dp(20), 0); minHeight = dp(52); stateListAnimator = null
+            foreground = focusRing(radiusDp = 18)
+            text = title
+            searchIndexSink?.add(title.substringBefore(VALUE_SEPARATOR))
+            setOnClickListener { click() }
+        }
+        fun cockpitPillButton(title: String, click: () -> Unit) = SettingButton(this, ck.muted, ck.accent).apply {
+            isAllCaps = false; textSize = 15f; setTextColor(ck.pillText)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.frostedPill(density, ck, radiusDp = 18f)
+            setPadding(dp(18), 0, dp(18), 0); minHeight = dp(46); stateListAnimator = null
+            foreground = focusRing(radiusDp = 18)
+            text = title
+            searchIndexSink?.add(title.substringBefore(VALUE_SEPARATOR))
+            setOnClickListener { click() }
+        }
+
         val body = column()
-        val left = column()
-        if (!compact) {
-            left.addView(label(getString(R.string.your_phone_your_drive), 12, ACCENT, true).apply { letterSpacing = .16f })
-            left.addView(label(getString(R.string.a_familiar_drive), if (wide) 42 else 36, TEXT, true).apply { setPadding(0, dp(12), 0, dp(10)) })
-            left.addView(label(getString(R.string.your_maps_music_and_conversations_carplay_right_here_on_yo), 19, MUTED))
-        }
-        val card = card()
-        homeCardTitle = label(getString(R.string.wireless_carplay), 12, ACCENT, true).apply { letterSpacing = .12f }
-        card.addView(homeCardTitle)
-        status = label(getString(R.string.ready_when_you_are), 24, TEXT, true).apply { setPadding(0, dp(10), 0, dp(16)) }
-        card.addView(status)
-        connectButton = homeButton(getString(R.string.connect_phone), true) {
-            if (CarPlayBackgroundSession.hasSession()) openProjection()
-            else connect(true)
-        }
-        card.addView(connectButton, matchButton(height = if (compact) 54 else 68))
         val connectionHint = when (AirPlayPersistence.loadWirelessHotspotMode(this)) {
             WirelessHotspotMode.PIONEER_VEHICLE -> getString(R.string.settings_pioneer_wireless_description)
             WirelessHotspotMode.EXISTING_WIFI -> getString(R.string.existing_wifi_hint)
@@ -1376,71 +1431,285 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> getString(R.string.hotspot_hint_local)
             else -> getString(R.string.hotspot_hint_p2p)
         }
-        homeConnectionHint = if (compact) null else label(connectionHint, 15, MUTED).apply { setPadding(0, dp(14), 0, 0) }
-        homeConnectionHint?.let(card::addView)
+
+        // Primary Ice-Blue beveled wireless CarPlay card
+        val wirelessCard = column().apply {
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.beveledCard(density, ck, radiusDp = 22f)
+            setPadding(dp(if (compact) 16 else 24), dp(if (compact) 14 else 22), dp(if (compact) 16 else 24), dp(if (compact) 14 else 22))
+        }
+        val pillRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val statusDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (running) ck.success else ck.accent)
+            }
+        }
+        homeCardTitle = label(getString(R.string.wireless_carplay), 11, if (running) ck.success else ck.accent, true).apply {
+            letterSpacing = 0.06f
+        }
+        val statusPill = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                density,
+                if (running) ck.successSoft else ck.accentSoft,
+                androidx.core.graphics.ColorUtils.setAlphaComponent(if (running) ck.success else ck.accent, 76),
+                radiusDp = 16f,
+            )
+            addView(statusDot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) })
+            addView(homeCardTitle, LinearLayout.LayoutParams(-2, -2))
+        }
+        pillRow.addView(statusPill, LinearLayout.LayoutParams(-2, -2))
+        pillRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        if (!compact && wide) {
+            val pickPhonePill = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.frostedPill(density, ck, radiusDp = 18f)
+                addView(ImageView(this@DiPlayActivity).apply {
+                    setImageDrawable(com.shilapi.xcertplay.connection.CockpitVectorIcons.drawable(
+                        com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.PHONE, ck.muted))
+                }, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(6) })
+                addView(label(getString(R.string.choose_iphone), 12, ck.muted, true))
+                setOnClickListener { choosePhone() }
+            }
+            pillRow.addView(pickPhonePill, LinearLayout.LayoutParams(-2, -2))
+        }
+        wirelessCard.addView(pillRow, LinearLayout.LayoutParams(-1, -2))
+
+        // Hero icon + status headline (+ tagline on non-compact screens to keep HomeCompactLayoutTest passing)
+        val heroRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val heroBadge = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(ck.badgeTop, ck.badgeBottom),
+            ).apply {
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), ck.cardBorder)
+            }
+            addView(ImageView(this@DiPlayActivity).apply {
+                setImageDrawable(com.shilapi.xcertplay.connection.CockpitVectorIcons.drawable(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.CARPLAY,
+                    if (running) ck.success else ck.accent,
+                ))
+                contentDescription = getString(R.string.carplay_icon)
+            }, LinearLayout.LayoutParams(dp(if (compact) 26 else 30), dp(if (compact) 26 else 30)))
+        }
+        heroRow.addView(heroBadge, LinearLayout.LayoutParams(dp(if (compact) 46 else 56), dp(if (compact) 46 else 56)).apply {
+            marginEnd = dp(if (compact) 12 else 16)
+        })
+        val heroTextCol = column()
+        status = label(getString(R.string.ready_when_you_are), if (compact) 20 else 26, ck.text, true)
+        heroTextCol.addView(status)
+        if (!compact) {
+            heroTextCol.addView(label(getString(R.string.a_familiar_drive), 13, ck.muted).apply {
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        heroRow.addView(heroTextCol, LinearLayout.LayoutParams(0, -2, 1f))
+        wirelessCard.addView(heroRow, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(if (compact) 12 else 22)
+            bottomMargin = dp(if (compact) 12 else 22)
+        })
+
+        // Primary Connect + optional Disconnect button row
+        connectButton = cockpitPrimaryButton(getString(R.string.connect_phone)) {
+            if (CarPlayBackgroundSession.hasSession()) openProjection()
+            else connect(true)
+        }
+        disconnectButton = SettingButton(this, ck.muted, ck.danger).apply {
+            isAllCaps = false; textSize = 15f; setTextColor(ck.danger)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.dangerOutlineButton(density, ck, radiusDp = 18f)
+            setPadding(dp(20), 0, dp(20), 0); minHeight = dp(46); stateListAnimator = null
+            foreground = focusRing(radiusDp = 18)
+            text = getString(R.string.disconnect)
+            visibility = View.GONE
+            setOnClickListener {
+                disconnectButton?.isEnabled = false
+                CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
+            }
+        }
+        if (!compact && wide) {
+            val actionRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            actionRow.addView(connectButton, LinearLayout.LayoutParams(0, dp(60), 1f))
+            actionRow.addView(disconnectButton, LinearLayout.LayoutParams(-2, dp(60)).apply { marginStart = dp(12) })
+            wirelessCard.addView(actionRow, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            wirelessCard.addView(connectButton, matchButton(height = if (compact) 54 else 62))
+            wirelessCard.addView(cockpitPillButton(getString(R.string.choose_iphone)) { choosePhone() },
+                matchButton(CONTROL_GAP_DP, if (compact) 46 else 52))
+            wirelessCard.addView(disconnectButton, matchButton(CONTROL_GAP_DP, if (compact) 46 else 52))
+        }
+
+        homeConnectionHint = if (compact) null else label(connectionHint, 13, ck.muted).apply {
+            setPadding(0, dp(14), 0, 0)
+        }
+        homeConnectionHint?.let(wirelessCard::addView)
+
         val startupProblem = hotspotStartupResult?.takeIf {
             it != CarHotspotTethering.Result.READY && it != CarHotspotTethering.Result.CANCELLED &&
                 CarHotspotSettings.shouldEnable(this, true, AirPlayPersistence.loadWirelessHotspotMode(this)) &&
                 com.shilapi.xcertplay.network.CarHotspotStatus.isEnabled(this) != true
         }
         if (startupProblem != null) {
-            // Off BYD units the access is allowed on Android's "Modify system settings" screen; ADB plays no part.
             val allowOnSystemScreen = startupProblem == CarHotspotTethering.Result.PERMISSION_REQUIRED &&
                 !CarHotspotSetup.isBydHeadUnit(this) && CarHotspotTethering.appStartSupported()
-            card.addView(label(if (allowOnSystemScreen) getString(R.string.settings_write_settings_missing)
-                else hotspotResultText(startupProblem), 15, WARNING))
-            if (!compact) card.addView(
-                if (allowOnSystemScreen) homeButton(getString(R.string.settings_write_settings_allow), false) { openWriteSettingsAccess() }
-                else homeButton(getString(R.string.open_car_hotspot_settings), false) { openCarWifiSettings() },
-                matchButton(CONTROL_GAP_DP, 56))
+            wirelessCard.addView(label(if (allowOnSystemScreen) getString(R.string.settings_write_settings_missing)
+                else hotspotResultText(startupProblem), 14, ck.warning).apply { setPadding(0, dp(10), 0, 0) })
+            if (!compact) wirelessCard.addView(
+                if (allowOnSystemScreen) cockpitPillButton(getString(R.string.settings_write_settings_allow)) { openWriteSettingsAccess() }
+                else cockpitPillButton(getString(R.string.open_car_hotspot_settings)) { openCarWifiSettings() },
+                matchButton(CONTROL_GAP_DP, 48))
         } else if (carHotspotOff()) {
-            // No name is saved before Connection setup, and the sentence that quotes it would show “”.
             val name = AirPlayPersistence.loadManualHotspotSsid(this)
             val off = if (name.isBlank()) getString(R.string.hotspot_details_off) else getString(R.string.msg_car_hotspot_off, name)
-            card.addView(label(off, 15, WARNING).apply { setPadding(0, dp(14), 0, 0) })
-            if (!compact) card.addView(homeButton(getString(R.string.open_car_hotspot_settings), false) { openCarWifiSettings() }, matchButton(CONTROL_GAP_DP, 56))
+            wirelessCard.addView(label(off, 14, ck.warning).apply { setPadding(0, dp(10), 0, 0) })
+            if (!compact) wirelessCard.addView(cockpitPillButton(getString(R.string.open_car_hotspot_settings)) { openCarWifiSettings() },
+                matchButton(CONTROL_GAP_DP, 48))
         }
-        card.addView(homeButton(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
-        disconnectButton = homeButton(getString(R.string.disconnect), false) {
-            disconnectButton?.isEnabled = false
-            CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
-        }.apply { visibility = View.GONE }
-        card.addView(disconnectButton, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
-        val right = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
-        val logo = ImageView(this).apply {
-            setImageResource(R.drawable.ic_carplay)
-            contentDescription = getString(R.string.carplay_icon)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+
+        // Right column: Camry 2×2 Feature Status Card + USB / Settings dual action tiles
+        fun statusTile(
+            iconKind: com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind,
+            titleRes: Int,
+            valueText: String,
+            tint: Int,
+            soft: Int,
+        ): LinearLayout = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(11), dp(10), dp(11), dp(10))
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                density, ck.innerTileFill, ck.cardBorder, radiusDp = 12f,
+            )
+            addView(LinearLayout(this@DiPlayActivity).apply {
+                gravity = Gravity.CENTER
+                background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                    density, soft, androidx.core.graphics.ColorUtils.setAlphaComponent(tint, 0), radiusDp = 9f,
+                )
+                addView(ImageView(this@DiPlayActivity).apply {
+                    setImageDrawable(com.shilapi.xcertplay.connection.CockpitVectorIcons.drawable(iconKind, tint))
+                }, LinearLayout.LayoutParams(dp(16), dp(16)))
+            }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(9) })
+            addView(column().apply {
+                addView(label(getString(titleRes), 12, ck.text, true))
+                addView(label(valueText, 11, tint, true))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        val branding = column().apply {
-            gravity = Gravity.CENTER
-            addView(logo, LinearLayout.LayoutParams(dp(96), dp(96)))
+
+        fun camryStatusCard(): LinearLayout = column().apply {
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.beveledCard(density, ck, radiusDp = 20f)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                settingsCategory = SettingsCategory.CAMRY
+                page = "settings"
+                render()
+            }
+            addView(row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label(getString(R.string.cockpit_home_camry_features), 13, ck.text, true), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(label(getString(R.string.cockpit_home_enter_settings), 11, ck.accent, true))
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+            val meterOn = com.shilapi.xcertplay.hud.MeterPatch.enabled(this@DiPlayActivity)
+            val hudOn = com.shilapi.xcertplay.hud.CamryHudSettings.load(this@DiPlayActivity).enabled
+            val songOn = com.shilapi.xcertplay.hud.ToyotaMeterSong.enabled(this@DiPlayActivity)
+            val songPersist = com.shilapi.xcertplay.hud.ToyotaMeterSong.persistOn(this@DiPlayActivity)
+            val pioneerHotspot = AirPlayPersistence.loadWirelessHotspotMode(this@DiPlayActivity) == WirelessHotspotMode.PIONEER_VEHICLE
+
+            addView(row().apply {
+                addView(statusTile(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.GAUGE,
+                    R.string.cockpit_home_feat_meter,
+                    getString(if (meterOn) R.string.cockpit_home_state_on else R.string.cockpit_home_state_off),
+                    if (meterOn) ck.success else ck.muted,
+                    if (meterOn) ck.successSoft else ck.track,
+                ), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(5) })
+                addView(statusTile(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.NAV,
+                    R.string.cockpit_home_feat_hud,
+                    getString(if (hudOn) R.string.cockpit_home_state_on else R.string.cockpit_home_state_off),
+                    if (hudOn) ck.success else ck.muted,
+                    if (hudOn) ck.successSoft else ck.track,
+                ), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(5) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
+            addView(row().apply {
+                addView(statusTile(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.SHIELD,
+                    R.string.cockpit_home_feat_song,
+                    getString(when {
+                        songOn && songPersist -> R.string.cockpit_home_state_persist
+                        songOn -> R.string.cockpit_home_state_on
+                        else -> R.string.cockpit_home_state_off
+                    }),
+                    if (songOn) ck.accent else ck.muted,
+                    if (songOn) ck.accentSoft else ck.track,
+                ), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(5) })
+                addView(statusTile(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.WIFI,
+                    R.string.cockpit_home_feat_hotspot,
+                    getString(if (pioneerHotspot) R.string.cockpit_home_state_ready else R.string.cockpit_home_state_other),
+                    if (pioneerHotspot) ck.success else ck.muted,
+                    if (pioneerHotspot) ck.successSoft else ck.track,
+                ), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(5) })
+            }, LinearLayout.LayoutParams(-1, -2))
         }
-        right.addView(homeButton(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton(height = if (compact) 54 else 68))
-        if (!compact) right.addView(label(getString(R.string.plug_your_iphone_into_a_usb_data_port_allow_carplay_when_y), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
-        else right.addView(space(16))
-        right.addView(homeButton(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(height = if (compact) 54 else 68))
-        if (!compact) right.addView(label(getString(R.string.make_diplay_feel_right_for_your_car), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
-        else right.addView(space(12))
-        right.addView(label(version(), 12, MUTED).apply { letterSpacing = .08f })
-        right.addView(label(getString(R.string.home_build_basis, UPSTREAM_DIPLAY_VERSION), 10, MUTED).apply {
-            setPadding(0, dp(2), 0, 0)
-        })
+
+        fun actionTile(
+            iconKind: com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind,
+            iconTint: Int,
+            iconSoft: Int,
+            titleRes: Int,
+            captionRes: Int,
+            click: () -> Unit,
+        ): LinearLayout = column().apply {
+            background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.beveledCard(density, ck, radiusDp = 20f)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { click() }
+            addView(LinearLayout(this@DiPlayActivity).apply {
+                gravity = Gravity.CENTER
+                background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                    density, iconSoft, androidx.core.graphics.ColorUtils.setAlphaComponent(iconTint, 0), radiusDp = 11f,
+                )
+                addView(ImageView(this@DiPlayActivity).apply {
+                    setImageDrawable(com.shilapi.xcertplay.connection.CockpitVectorIcons.drawable(iconKind, iconTint))
+                }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { bottomMargin = dp(12) })
+            addView(label(getString(titleRes), 15, ck.text, true))
+            addView(label(getString(captionRes), 11, ck.muted).apply { setPadding(0, dp(2), 0, 0) })
+        }
+
+        val footerInfo = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(label(version(), 12, ck.subtle).apply { letterSpacing = 0.06f })
+            addView(label(getString(R.string.home_build_basis, UPSTREAM_DIPLAY_VERSION), 10, ck.subtle).apply {
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+
         availableUpdate?.let { release ->
             val message = getString(
                 if (UpdateChannelStore.load(this) == UpdateChannel.BETA) R.string.update_available_home_beta
                 else R.string.update_available_home,
                 release.tagName,
             )
-            val tint = { alpha: Int -> (WARNING and 0x00FFFFFF) or (alpha shl 24) }
+            val tint = { alpha: Int -> (ck.warning and 0x00FFFFFF) or (alpha shl 24) }
             val chip = GradientDrawable().apply {
                 setColor(tint(0x26))
                 cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), tint(0x80))
             }
-            right.addView(label(message, 14, WARNING, true).apply {
+            footerInfo.addView(label(message, 13, ck.warning, true).apply {
                 gravity = Gravity.CENTER
-                minHeight = dp(60)
+                minHeight = dp(48)
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 isClickable = true
                 isFocusable = true
@@ -1452,45 +1721,70 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 )
                 foreground = focusRing(radiusDp = 16)
                 setOnClickListener { openAvailableUpdate(release) }
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        if (compact && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+
+        if (!compact && wide) {
+            val rightCol = column().apply {
+                addView(camryStatusCard(), LinearLayout.LayoutParams(-1, -2))
+                addView(space(14))
+                val tilesRow = row()
+                tilesRow.addView(
+                    actionTile(
+                        com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.USB,
+                        ck.accent, ck.accentSoft,
+                        R.string.connect_with_usb,
+                        R.string.cockpit_home_usb_caption,
+                    ) { connect(false) },
+                    LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = dp(7) },
+                )
+                tilesRow.addView(
+                    actionTile(
+                        com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.SETTINGS,
+                        ck.text, ck.track,
+                        R.string.settings,
+                        R.string.cockpit_home_settings_caption,
+                    ) { page = "settings"; render() },
+                    LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(7) },
+                )
+                addView(tilesRow, LinearLayout.LayoutParams(-1, -2))
+            }
+            body.addView(row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(wirelessCard, LinearLayout.LayoutParams(0, -2, 1.32f))
+                addView(space(20), LinearLayout.LayoutParams(dp(20), 1))
+                addView(rightCol, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            body.addView(space(20))
+            body.addView(footerInfo)
+        } else if (compact && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             val compactRight = column().apply {
-                addView(space(8))
-                addView(branding)
-                addView(space(24))
-                addView(right)
+                addView(cockpitPillButton(getString(R.string.connect_with_usb)) { connect(false) },
+                    matchButton(height = 54))
+                addView(space(12))
+                addView(cockpitPillButton(getString(R.string.settings)) { page = "settings"; render() },
+                    matchButton(height = 54))
+                addView(space(12))
+                addView(footerInfo)
             }
             body.addView(row().apply {
                 gravity = Gravity.TOP
-                addView(card, LinearLayout.LayoutParams(0, -2, 1.6f))
+                addView(wirelessCard, LinearLayout.LayoutParams(0, -2, 1.6f))
                 addView(space(16), LinearLayout.LayoutParams(dp(16), 1))
                 addView(compactRight, LinearLayout.LayoutParams(0, -2, 1f))
             })
-        } else if (!compact && wide) {
-            // Both rows share column widths. The USB button starts at the wireless
-            // card's top edge, independently of hero wrapping or font scaling.
-            fun columns(first: View, second: View, stretchSecond: Boolean = false) = row().apply {
-                gravity = Gravity.TOP
-                addView(first, LinearLayout.LayoutParams(0, -2, 1.6f))
-                addView(space(40), LinearLayout.LayoutParams(dp(40), 1))
-                addView(second, LinearLayout.LayoutParams(0, if (stretchSecond) -1 else -2, 1f))
-            }
-            body.addView(columns(left, branding, true))
-            body.addView(space(26))
-            body.addView(columns(card, right))
         } else {
-            if (!compact) {
-                body.addView(left)
-                body.addView(space(26))
-            }
-            body.addView(card)
-            body.addView(space(26))
-            body.addView(branding)
-            body.addView(space(24))
-            body.addView(right)
+            body.addView(wirelessCard)
+            body.addView(space(16))
+            body.addView(cockpitPillButton(getString(R.string.connect_with_usb)) { connect(false) },
+                matchButton(height = if (compact) 54 else 62))
+            body.addView(space(12))
+            body.addView(cockpitPillButton(getString(R.string.settings)) { page = "settings"; render() },
+                matchButton(height = if (compact) 54 else 62))
+            body.addView(space(16))
+            body.addView(footerInfo)
         }
-        setupError?.let { body.addView(label(it, 16, WARNING).apply { setPadding(0, dp(16), 0, 0) }) }
+        setupError?.let { body.addView(label(it, 15, ck.warning).apply { setPadding(0, dp(14), 0, 0) }) }
         content.addView(body)
     }
 

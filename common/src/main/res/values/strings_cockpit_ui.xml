@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cockpit_brand_badge">CAMRY · 5GHz</string>
+    <string name="cockpit_status_connecting">Connecting</string>
+    <string name="cockpit_status_connected">Connected</string>
+    <string name="cockpit_status_error">Needs check</string>
+    <string name="cockpit_status_ready">Ready</string>
+    <string name="cockpit_status_waiting">Waiting</string>
+    <string name="cockpit_status_running_hs">Starting</string>
+    <string name="cockpit_status_running_bt">Linking</string>
+    <string name="cockpit_status_failed">Failed</string>
+    <string name="cockpit_card_ready_detail">Link ready, staying online</string>
+    <string name="cockpit_card_waiting_detail">Waiting to start</string>
+    <string name="cockpit_step_prep">System</string>
+    <string name="cockpit_step_parallel">Parallel</string>
+    <string name="cockpit_step_parallel_active">Active</string>
+    <string name="cockpit_step_auth">BT Auth</string>
+    <string name="cockpit_step_bootstrap">Bootstrap</string>
+    <string name="cockpit_step_join">Wi-Fi Join</string>
+    <string name="cockpit_step_session">Session</string>
+    <string name="cockpit_step_video">Video</string>
+    <string name="cockpit_home_camry_features">Camry Features</string>
+    <string name="cockpit_home_enter_settings">Settings ›</string>
+    <string name="cockpit_home_feat_meter">0152 Meter+</string>
+    <string name="cockpit_home_feat_hud">HUD Guidance</string>
+    <string name="cockpit_home_feat_song">Cluster Media</string>
+    <string name="cockpit_home_feat_hotspot">5GHz Hotspot</string>
+    <string name="cockpit_home_state_on">Enabled</string>
+    <string name="cockpit_home_state_off">Off</string>
+    <string name="cockpit_home_state_persist">Always on</string>
+    <string name="cockpit_home_state_ready">Active</string>
+    <string name="cockpit_home_state_other">Other mode</string>
+    <string name="cockpit_home_usb_caption">Plug in for low latency</string>
+    <string name="cockpit_home_settings_caption">Meter · HUD · Logs</string>
+    <string name="cockpit_home_wireless_ready_badge">Wireless ready · 5GHz</string>
+    <string name="cockpit_home_wireless_running_badge">Running in background</string>
+</resources>

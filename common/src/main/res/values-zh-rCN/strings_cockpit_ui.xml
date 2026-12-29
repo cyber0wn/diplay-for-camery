@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cockpit_brand_badge">CAMRY · 5GHz</string>
+    <string name="cockpit_status_connecting">连接中</string>
+    <string name="cockpit_status_connected">已连接</string>
+    <string name="cockpit_status_error">等待排查</string>
+    <string name="cockpit_status_ready">已就绪</string>
+    <string name="cockpit_status_waiting">等待</string>
+    <string name="cockpit_status_running_hs">开启中</string>
+    <string name="cockpit_status_running_bt">握手中</string>
+    <string name="cockpit_status_failed">异常</string>
+    <string name="cockpit_card_ready_detail">链路就绪，保持在线</string>
+    <string name="cockpit_card_waiting_detail">等待启动</string>
+    <string name="cockpit_step_prep">系统准备</string>
+    <string name="cockpit_step_parallel">并行链路</string>
+    <string name="cockpit_step_parallel_active">并行中</string>
+    <string name="cockpit_step_auth">蓝牙认证</string>
+    <string name="cockpit_step_bootstrap">无线引导</string>
+    <string name="cockpit_step_join">手机入网</string>
+    <string name="cockpit_step_session">建立会话</string>
+    <string name="cockpit_step_video">投屏画面</string>
+    <string name="cockpit_home_camry_features">凯美瑞专属功能</string>
+    <string name="cockpit_home_enter_settings">进入设置 ›</string>
+    <string name="cockpit_home_feat_meter">0152 仪表增强</string>
+    <string name="cockpit_home_feat_hud">HUD 导航投射</string>
+    <string name="cockpit_home_feat_song">仪表歌曲显示</string>
+    <string name="cockpit_home_feat_hotspot">5GHz 车机热点</string>
+    <string name="cockpit_home_state_on">已开启</string>
+    <string name="cockpit_home_state_off">已关闭</string>
+    <string name="cockpit_home_state_persist">常显中</string>
+    <string name="cockpit_home_state_ready">已启用</string>
+    <string name="cockpit_home_state_other">其他模式</string>
+    <string name="cockpit_home_usb_caption">插线即连，更低延迟</string>
+    <string name="cockpit_home_settings_caption">仪表 · HUD · 诊断</string>
+    <string name="cockpit_home_wireless_ready_badge">无线就绪 · 5GHz</string>
+    <string name="cockpit_home_wireless_running_badge">CarPlay 后台运行中</string>
+</resources>

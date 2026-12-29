@@ -2269,11 +2269,57 @@ class CarPlayHostActivity : ComponentActivity() {
             isFocusable = false
             visibility = if (showLicenseNotice) View.VISIBLE else View.GONE
         }
-        val icon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_carplay)
-            contentDescription = getString(R.string.carplay)
+        val cockpitBackdrop = com.shilapi.xcertplay.connection.CamryCockpitBackdropDrawable(appNight, resources.displayMetrics.density)
+        // Slim Ice-Blue Cockpit header inside panel (preserves PreparationLayoutTest hierarchy)
+        val topBrandIcon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        panel.addView(icon, LinearLayout.LayoutParams(dp(88), dp(88)))
+        val topBrandPill = TextView(this).apply {
+            text = getString(R.string.cockpit_brand_badge)
+            textSize = 10.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0.06f
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        val topClock = android.widget.TextClock(this).apply {
+            format24Hour = "HH:mm"
+            format12Hour = "h:mm"
+            textSize = 12f
+            fontFeatureSettings = "tnum"
+        }
+        val topStatusDot = View(this)
+        val topStatusText = TextView(this).apply {
+            text = getString(R.string.cockpit_status_connecting)
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        val topStatusChip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            addView(topStatusDot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(5) })
+            addView(topStatusText, LinearLayout.LayoutParams(-2, -2))
+        }
+        val topTimer = TextView(this).apply {
+            text = "0.0s"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+        }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(topBrandIcon, LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(topBrandPill, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            addView(View(this@CarPlayHostActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(topClock, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+            addView(topStatusChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+            addView(topTimer, LinearLayout.LayoutParams(-2, -2))
+        }
+        panel.addView(topBar, LinearLayout.LayoutParams(dp(720), -2))
+
+        val halo = com.shilapi.xcertplay.connection.ConnectionHaloView(this)
+        panel.addView(halo, LinearLayout.LayoutParams(dp(168), dp(148)))
         val title = TextView(this).apply {
             text = getString(R.string.diplay)
             gravity = Gravity.CENTER
@@ -2288,9 +2334,47 @@ class CarPlayHostActivity : ComponentActivity() {
         (connectionProgressPanel.parent as? android.view.ViewGroup)?.removeView(connectionProgressPanel)
         connectionProgressPanel.pendingTransport(wirelessEnabled,
             wirelessHotspotMode == WirelessHotspotMode.PIONEER_VEHICLE)
-        panel.addView(connectionProgressPanel, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(10); bottomMargin = dp(6)
+        panel.addView(connectionProgressPanel, LinearLayout.LayoutParams(dp(720), -2).apply {
+            topMargin = dp(8); bottomMargin = dp(4)
         })
+        val paintTopStatus: (Boolean, Boolean) -> Unit = { connected, failed ->
+            val ck = com.shilapi.xcertplay.connection.CamryCockpitColors.of(appNight)
+            val d = resources.displayMetrics.density
+            val col = when {
+                failed -> ck.danger
+                connected -> ck.success
+                else -> ck.accent
+            }
+            val soft = when {
+                failed -> ck.dangerSoft
+                connected -> ck.successSoft
+                else -> ck.accentSoft
+            }
+            topStatusText.text = getString(when {
+                failed -> R.string.cockpit_status_error
+                connected -> R.string.cockpit_status_connected
+                else -> R.string.cockpit_status_connecting
+            })
+            topStatusText.setTextColor(col)
+            topStatusDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(col)
+            }
+            topStatusChip.background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                d, soft, androidx.core.graphics.ColorUtils.setAlphaComponent(col, 68), radiusDp = 16f,
+            )
+        }
+        connectionProgressPanel.onHaloSnapshot = { snap ->
+            halo.updateState(
+                progressFraction = snap.progressFraction,
+                connected = snap.connected,
+                failed = snap.failed,
+                btComplete = snap.btComplete,
+                hotspotComplete = snap.hotspotComplete,
+            )
+            topTimer.text = String.format(Locale.US, "%.1fs", snap.elapsedMillis / 1000.0)
+            paintTopStatus(snap.connected, snap.failed)
+        }
         val instructions = TextView(this).apply {
             text = if (wirelessEnabled) getString(R.string.keep_your_iphone_nearby_with_bluetooth_and_wi_fi_on_allow)
                 else getString(R.string.use_a_usb_data_cable_and_unlock_your_iphone_allow_trust_an)
@@ -2374,23 +2458,47 @@ class CarPlayHostActivity : ComponentActivity() {
             gravity = Gravity.CENTER
         }
         panel.addView(gestureHint)
+        var scrollRef: ScrollView? = null
         paintWaitingScreen = {
-            // The connection screen is DiPlay chrome: follow the app theme, not the day/night mode sent to CarPlay.
+            // Keep viewport ColorDrawable for WaitingScreenAppearanceTest; paint rich Ice-Blue backdrop on scroll.
             val colors = WaitingScreenColors.of(appNight)
+            val ck = com.shilapi.xcertplay.connection.CamryCockpitColors.of(appNight)
+            val d = resources.displayMetrics.density
             viewport.setBackgroundColor(colors.background)
+            cockpitBackdrop.setNight(appNight)
+            scrollRef?.background = cockpitBackdrop
+            halo.setNight(appNight)
             connectionProgressPanel.setNight(appNight)
             updateNotice?.setNight(appNight)
-            title.setTextColor(colors.text)
-            stage.setTextColor(colors.text)
-            instructions.setTextColor(colors.secondary)
-            help.setTextColor(colors.secondary)
-            gestureHint.setTextColor(colors.secondary)
+            topBrandIcon.setImageDrawable(
+                com.shilapi.xcertplay.connection.CockpitVectorIcons.drawable(
+                    com.shilapi.xcertplay.connection.CockpitVectorIcons.Kind.DIPLAY_MARK,
+                    ck.accent,
+                ),
+            )
+            topBrandPill.setTextColor(ck.accent)
+            topBrandPill.background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.iconBadge(
+                d, ck.brandPillFill, ck.cardBorder, radiusDp = 8f,
+            )
+            topClock.setTextColor(ck.muted)
+            topTimer.setTextColor(ck.text)
+            paintTopStatus(false, false)
+            title.setTextColor(ck.text)
+            stage.setTextColor(ck.text)
+            instructions.setTextColor(ck.muted)
+            help.setTextColor(ck.muted)
+            gestureHint.setTextColor(ck.subtle)
             val buttonPalette = DiPlayPalette.of(appNight)
             licenseNotice.setTextColor(buttonPalette.warning)
-            back.style(DiPlayButtonKind.PRIMARY, buttonPalette, overlay = false)
-            retry.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
-            recovery.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
-            feedback.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
+            // Restrained frosted-stroke pill for secondary Back button; keep Retry prominent when visible.
+            back.setTextColor(ck.pillText)
+            back.background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.frostedPill(d, ck, radiusDp = 26f)
+            retry.setTextColor(Color.WHITE)
+            retry.background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.solidDangerButton(d, ck, radiusDp = 26f)
+            recovery.setTextColor(ck.pillText)
+            recovery.background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.frostedPill(d, ck, radiusDp = 26f)
+            feedback.setTextColor(ck.pillText)
+            feedback.background = com.shilapi.xcertplay.connection.CamryCockpitDrawables.frostedPill(d, ck, radiusDp = 26f)
         }
         paintWaitingScreen()
         // The free-use notice is an overlay: it must not move the icon, title or connection
@@ -2406,8 +2514,10 @@ class CarPlayHostActivity : ComponentActivity() {
         val preparationScroll = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = true
+            background = cockpitBackdrop
             addView(preparationContent, FrameLayout.LayoutParams(-1, -2))
         }
+        scrollRef = preparationScroll
         viewport.addView(preparationScroll, FrameLayout.LayoutParams(-1, -1))
         root.addView(viewport, FrameLayout.LayoutParams(-1, -1))
         // Above the video and gesture layer, below the menus.
@@ -2426,7 +2536,14 @@ class CarPlayHostActivity : ComponentActivity() {
             fun size(short: Float, regular: Float) = short + (regular - short) * fraction
             fun spacing(short: Float, regular: Float) = dp(size(short, regular).toInt())
             val availableWidth = viewport.width - viewport.paddingLeft - viewport.paddingRight - dp(48)
-            val buttonWidth = minOf(dp(300), availableWidth.coerceAtLeast(dp(48)))
+            val contentWidth = minOf(dp(720), availableWidth.coerceAtLeast(dp(48)))
+            if (topBar.layoutParams.width != contentWidth) {
+                topBar.layoutParams = topBar.layoutParams.apply { width = contentWidth }
+            }
+            if (connectionProgressPanel.layoutParams.width != contentWidth) {
+                connectionProgressPanel.layoutParams = connectionProgressPanel.layoutParams.apply { width = contentWidth }
+            }
+            val buttonWidth = minOf(dp(260), availableWidth.coerceAtLeast(dp(48)))
             for (button in listOf(back, feedback, recovery, retry)) {
                 if (button.layoutParams.width != buttonWidth) {
                     button.layoutParams = button.layoutParams.apply { width = buttonWidth }
@@ -2440,24 +2557,25 @@ class CarPlayHostActivity : ComponentActivity() {
             }
             if (preparationHeight == height) return
             preparationHeight = height
-            panel.setPadding(dp(24), spacing(16f, 32f), dp(24), spacing(16f, 32f))
-            val iconSize = spacing(32f, 48f)
-            icon.layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
+            panel.setPadding(dp(24), spacing(12f, 22f), dp(24), spacing(12f, 20f))
+            val haloW = spacing(112f, 168f)
+            val haloH = spacing(100f, 148f)
+            halo.layoutParams = LinearLayout.LayoutParams(haloW, haloH)
             val titleSizeSp = size(22f, 28f)
             title.textSize = titleSizeSp
             licenseNotice.textSize = titleSizeSp
-            title.setPadding(0, spacing(4f, 10f), 0, spacing(4f, 8f))
-            stage.textSize = size(16f, 19f)
-            instructions.textSize = size(15f, 17f)
-            instructions.setPadding(0, spacing(6f, 10f), 0, spacing(8f, 14f))
-            help.textSize = size(15f, 17f)
-            help.setPadding(0, spacing(8f, 14f), 0, spacing(12f, 24f))
-            for (button in listOf(back, recovery, retry)) {
-                button.textSize = size(17f, 18f)
-                button.layoutParams = button.layoutParams.apply { this.height = spacing(50f, 64f) }
+            title.setPadding(0, spacing(2f, 4f), 0, spacing(2f, 4f))
+            stage.textSize = size(15f, 18f)
+            instructions.textSize = size(13.5f, 14.5f)
+            instructions.setPadding(0, spacing(4f, 6f), 0, spacing(6f, 10f))
+            help.textSize = size(14f, 15.5f)
+            help.setPadding(0, spacing(6f, 10f), 0, spacing(8f, 16f))
+            for (button in listOf(back, recovery, retry, feedback)) {
+                button.textSize = size(15f, 16f)
+                button.layoutParams = button.layoutParams.apply { this.height = spacing(44f, 52f) }
             }
-            gestureHint.textSize = size(12.5f, 13f)
-            gestureHint.setPadding(0, spacing(10f, 20f), 0, 0)
+            gestureHint.textSize = size(12f, 12.5f)
+            gestureHint.setPadding(0, spacing(6f, 12f), 0, 0)
         }
         viewport.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updatePreparationLayout()
