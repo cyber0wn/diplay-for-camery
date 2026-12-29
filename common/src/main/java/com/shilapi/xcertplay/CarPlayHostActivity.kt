@@ -2281,11 +2281,8 @@ class CarPlayHostActivity : ComponentActivity() {
             letterSpacing = 0.06f
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
-        val topClock = android.widget.TextClock(this).apply {
-            format24Hour = "HH:mm"
-            format12Hour = "h:mm"
+        val topClock = com.shilapi.xcertplay.connection.CockpitClockView(this).apply {
             textSize = 12f
-            fontFeatureSettings = "tnum"
         }
         val topStatusDot = View(this)
         val topStatusText = TextView(this).apply {

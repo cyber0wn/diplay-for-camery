@@ -1263,12 +1263,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (isHome && !compact) {
-            addView(android.widget.TextClock(this@DiPlayActivity).apply {
-                format24Hour = "HH:mm"
-                format12Hour = "h:mm"
+            addView(com.shilapi.xcertplay.connection.CockpitClockView(this@DiPlayActivity).apply {
                 textSize = 13f
                 setTextColor(ck.muted)
-                fontFeatureSettings = "tnum"
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(12) })
         }
         addView(appearanceButton(), LinearLayout.LayoutParams(dp(if (compact) 44 else 48), dp(if (compact) 44 else 48)).apply {
@@ -1701,13 +1698,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 else R.string.update_available_home,
                 release.tagName,
             )
-            val tint = { alpha: Int -> (ck.warning and 0x00FFFFFF) or (alpha shl 24) }
+            val tint = { alpha: Int -> (WARNING and 0x00FFFFFF) or (alpha shl 24) }
             val chip = GradientDrawable().apply {
                 setColor(tint(0x26))
                 cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), tint(0x80))
             }
-            footerInfo.addView(label(message, 13, ck.warning, true).apply {
+            footerInfo.addView(label(message, 13, WARNING, true).apply {
                 gravity = Gravity.CENTER
                 minHeight = dp(48)
                 setPadding(dp(12), dp(8), dp(12), dp(8))

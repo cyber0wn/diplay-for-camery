@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.connection
 
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.Drawable
@@ -241,5 +242,46 @@ internal object CamryCockpitDrawables {
             cornerRadius = radius
         }
         return RippleDrawable(ColorStateList.valueOf(Color.argb(72, 255, 255, 255)), content, mask)
+    }
+}
+
+/**
+ * Lightweight HH:mm cockpit clock without TextClock's Settings.System constructor lookup,
+ * safe under Robolectric Settings.System shadows and updates only while attached and visible.
+ */
+internal class CockpitClockView(context: Context) : android.widget.TextView(context) {
+    private val format = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!isAttachedToWindow || visibility != VISIBLE) return
+            updateNow()
+            val delayMs = (60_000L - (System.currentTimeMillis() % 60_000L)).coerceIn(1_000L, 60_000L)
+            postDelayed(this, delayMs)
+        }
+    }
+
+    init {
+        fontFeatureSettings = "tnum"
+        setSingleLine(true)
+        updateNow()
+    }
+
+    private fun updateNow() {
+        text = format.format(java.util.Date())
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        removeCallbacks(tick)
+        if (visibility == VISIBLE) {
+            updateNow()
+            val delayMs = (60_000L - (System.currentTimeMillis() % 60_000L)).coerceIn(1_000L, 60_000L)
+            postDelayed(tick, delayMs)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
     }
 }
